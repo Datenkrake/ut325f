@@ -1,0 +1,3 @@
+regex:4[0-9]:C1:F6:17:22:6D==>40:00:00:00:00:00
+regex:[0-9A-F]{12}==>000000000000
+regex:growassistant\.localdomain==>localhost
