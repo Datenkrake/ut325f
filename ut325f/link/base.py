@@ -1,0 +1,385 @@
+"""Link abstraction: the transport session between the app and the meter.
+
+A *Link* moves framed messages between the app and the meter.  It does not
+know anything about the meaning of the frames - the protocol layer
+(:mod:`ut325f.protocol`) and the device layer (:mod:`ut325f.device`) do that.
+
+Three transports implement this interface:
+
+``serial_link``
+    The meter's USB link (CH340, 115200 8N1).
+``ble_link``
+    The meter's Bluetooth LE link (BlueZ over D-Bus).
+``simulator``
+    A synthetic meter for the simulator mode and the tests.
+
+The blocking parts of a transport (reading a serial port, a D-Bus main loop)
+run in a worker thread and hand their frames to an asyncio queue, so the
+rest of the app stays single threaded and ordered.
+
+The link also owns its own state machine:
+
+    DISCONNECTED --connect--> CONNECTING --ok--> CONNECTED
+    CONNECTED --no frame for max(5s, 3x interval)--> STALE
+    STALE --no frame for 10s more--> RECONNECTING --ok--> CONNECTED
+    any --exception--> ERROR --backoff--> RECONNECTING
+
+The reconnect backoff is 1, 2, 4, 8, 16 and 30 seconds and is reset after a
+frame arrived.
+"""
+
+import asyncio
+import enum
+import struct
+import time
+
+from .. import protocol
+
+#: Per-channel status byte: a thermocouple is attached to the channel.
+PROBE_ATTACHED = protocol.PROBE_ATTACHED
+#: Per-channel status byte: no thermocouple is attached to the channel.
+PROBE_MISSING = protocol.PROBE_MISSING
+
+#: The backoff of the reconnect, in seconds.
+BACKOFF = (1, 2, 4, 8, 16, 30)
+
+
+class LinkState(enum.Enum):
+    """The state of a link."""
+
+    DISCONNECTED = "disconnected"
+    CONNECTING = "connecting"
+    CONNECTED = "connected"
+    STALE = "stale"
+    RECONNECTING = "reconnecting"
+    ERROR = "error"
+
+    def __str__(self):
+        return self.value
+
+
+class LinkError(Exception):
+    """The link could not be opened or died while it was open."""
+
+
+class LinkClosed(LinkError):
+    """The link was closed while an operation was pending."""
+
+
+class Frame:
+    """One framed message.
+
+    ``raw`` is the frame as it came off the wire, ``body`` the payload
+    without the checksum (the first byte is the response type).
+    """
+
+    __slots__ = ("raw", "body", "received_at")
+
+    def __init__(self, raw, received_at=None):
+        self.raw = raw
+        self.body = protocol.frame_body(raw)
+        self.received_at = time.time() if received_at is None else received_at
+
+    @property
+    def type(self):
+        """The response type byte."""
+        return self.body[0] if self.body else None
+
+    def __repr__(self):
+        return "<Frame type=0x%02x len=%d>" % (self.type or 0, len(self.raw))
+
+
+class Sample:
+    """One decoded measurement frame.
+
+    ``t`` is the wall clock time the frame was received, ``ch`` the four
+    channel values, ``aux`` the unidentified auxiliary value and ``probe``
+    the four thermocouple flags.
+    """
+
+    __slots__ = ("t", "ch", "aux", "probe", "unit")
+
+    def __init__(self, t, ch, aux, probe, unit="C"):
+        self.t = t
+        self.ch = list(ch)
+        self.aux = aux
+        self.probe = list(probe)
+        self.unit = unit
+
+    def to_celsius(self, value):
+        """Convert a value of the device unit into degrees Celsius."""
+        if self.unit == "F":
+            return (value - 32.0) * 5.0 / 9.0
+        if self.unit == "K":
+            return value - 273.15
+        return value
+
+    def to_dict(self):
+        return {
+            "t": self.t,
+            "ch": list(self.ch),
+            "aux": self.aux,
+            "probe": list(self.probe),
+            "unit": self.unit,
+        }
+
+    def __repr__(self):
+        return "<Sample %s ch=%s aux=%.3f>" % (self.unit, self.ch, self.aux)
+
+
+class FrameBuffer:
+    """Resynchronising buffer for the meter's byte stream.
+
+    A notification may carry only a part of a frame and the link may drop a
+    byte.  The buffer therefore looks for the sync marker, waits for the whole
+    frame and hands out only frames whose checksum is correct - a frame with
+    a broken checksum is dropped and the buffer resynchronises on the next
+    sync marker.
+    """
+
+    #: The biggest frame the meter sends: a record block of 32 records.
+    MAX_FRAME = 4096
+
+    def __init__(self):
+        self._buffer = bytearray()
+        self.bad_frames = 0
+
+    def feed(self, chunk):
+        """Add bytes to the buffer and yield the frames that are complete."""
+        self._buffer.extend(chunk)
+        while True:
+            index = self._buffer.find(protocol.SYNC)
+            if index < 0:
+                # Keep the last byte: it may be the start of a sync marker.
+                if len(self._buffer) > 1:
+                    del self._buffer[:-1]
+                break
+            if index:
+                del self._buffer[:index]
+            if len(self._buffer) < 4:
+                break
+            length = struct.unpack_from(">H", self._buffer, 2)[0]
+            if length < 2 or length > self.MAX_FRAME:
+                # The length is corrupt - resync on the next sync marker.
+                self.bad_frames += 1
+                del self._buffer[:2]
+                continue
+            end = 4 + length
+            if len(self._buffer) < end:
+                break
+            frame = bytes(self._buffer[:end])
+            if not protocol.checksum_ok(frame):
+                # The frame is corrupt.  Only the sync marker is dropped, so
+                # the buffer finds the next one - a dropped byte would
+                # otherwise swallow the frames that follow.
+                self.bad_frames += 1
+                del self._buffer[:2]
+                continue
+            del self._buffer[:end]
+            yield frame
+
+
+class Link:
+    """Base class of all transports.
+
+    A link is used from one asyncio event loop only.  Subclasses implement
+    :meth:`_open`, :meth:`_close` and :meth:`_write` and push the frames they
+    receive into :meth:`push_frame`.
+    """
+
+    #: The name of the transport ("usb", "ble" or "simulator").
+    transport = "?"
+
+    def __init__(self, on_frame=None, on_state=None):
+        self._loop = None
+        self._queue = asyncio.Queue()
+        self._state = LinkState.DISCONNECTED
+        self._error = None
+        self._on_frame = on_frame
+        self._on_state = on_state
+        self._last_frame_at = None
+        self._frame_count = 0
+        self._supervisor = None
+        self._closed = True
+        self._backoff_index = 0
+        #: The sampling interval of the meter, used for the stale timeout.
+        self.interval = 1.0
+
+    # -- state ----------------------------------------------------------
+
+    @property
+    def state(self):
+        return self._state
+
+    @property
+    def error(self):
+        return self._error
+
+    @property
+    def last_frame_at(self):
+        return self._last_frame_at
+
+    @property
+    def frame_count(self):
+        return self._frame_count
+
+    @property
+    def connected(self):
+        return self._state is LinkState.CONNECTED
+
+    def age(self):
+        """Seconds since the last frame, or ``None`` if none arrived yet."""
+        if self._last_frame_at is None:
+            return None
+        return time.time() - self._last_frame_at
+
+    def stale_after(self):
+        """How long the link may be silent before it counts as stale."""
+        return max(5.0, 3.0 * (self.interval or 1.0))
+
+    def set_state(self, state, error=None):
+        """Change the state and notify the listener."""
+        if state is self._state and error == self._error:
+            return
+        self._state = state
+        self._error = error
+        if self._on_state is not None:
+            self._on_state(state, error)
+
+    def set_state_listener(self, callback):
+        """Register the callback that is told about every state change."""
+        self._on_state = callback
+
+    def notify_error(self, message):
+        """Report that the transport died."""
+        self.set_state(LinkState.ERROR, message)
+
+    # -- life cycle -----------------------------------------------------
+
+    async def open(self):
+        """Open the transport and start the supervisor."""
+        self._loop = asyncio.get_running_loop()
+        self._closed = False
+        self._backoff_index = 0
+        await self._open_once(LinkState.CONNECTING)
+        if self._supervisor is None:
+            self._supervisor = asyncio.create_task(self._supervise(),
+                                                   name="ut325f-link-%s" % self.transport)
+
+    async def _open_once(self, state):
+        """One attempt to open the transport."""
+        self.set_state(state)
+        try:
+            await self._open()
+        except Exception as exc:
+            self.set_state(LinkState.ERROR, str(exc))
+            raise
+        self.set_state(LinkState.CONNECTED)
+        self._error = None
+
+    async def close(self):
+        """Close the transport and stop the supervisor."""
+        self._closed = True
+        if self._supervisor is not None:
+            self._supervisor.cancel()
+            try:
+                await self._supervisor
+            except asyncio.CancelledError:
+                pass
+            self._supervisor = None
+        try:
+            await self._close()
+        except Exception:
+            pass
+        self.set_state(LinkState.DISCONNECTED)
+        # The end of the frame stream.
+        self._queue.put_nowait(None)
+
+    async def _supervise(self):
+        """Watch the link and reconnect when it dies."""
+        try:
+            while not self._closed:
+                await asyncio.sleep(0.5)
+                await self._check_state()
+        except asyncio.CancelledError:
+            pass
+
+    async def _check_state(self):
+        """One step of the state machine."""
+        age = self.age()
+        if self._state is LinkState.CONNECTED:
+            if age is not None and age > self.stale_after():
+                self.set_state(LinkState.STALE)
+            return
+        if self._state is LinkState.STALE:
+            if age is None or age > self.stale_after() + 10.0:
+                await self._reconnect()
+            return
+        if self._state is LinkState.ERROR:
+            await self._reconnect()
+
+    async def _reconnect(self):
+        """Open the transport again, waiting for the backoff."""
+        delay = BACKOFF[min(self._backoff_index, len(BACKOFF) - 1)]
+        self._backoff_index = min(self._backoff_index + 1, len(BACKOFF) - 1)
+        self.set_state(LinkState.RECONNECTING)
+        try:
+            await self._close()
+        except Exception:
+            pass
+        await asyncio.sleep(delay)
+        if self._closed:
+            return
+        try:
+            await self._open_once(LinkState.RECONNECTING)
+        except Exception:
+            # The supervisor tries again after the next backoff.
+            pass
+
+    def _frame_arrived(self):
+        """Called for every frame - resets the backoff."""
+        self._backoff_index = 0
+
+    # -- traffic --------------------------------------------------------
+
+    async def write(self, payload):
+        """Send a payload (the command byte first) to the meter."""
+        if self._closed:
+            raise LinkError("the link is not open")
+        frame = protocol.build_frame(payload)
+        await self._write(frame)
+
+    async def frames(self):
+        """Yield the frames the meter sends, one by one."""
+        while True:
+            frame = await self._queue.get()
+            if frame is None:
+                return
+            yield frame
+
+    def push_frame(self, raw):
+        """Hand a received frame to the consumer (called from a worker thread)."""
+        self._last_frame_at = time.time()
+        self._frame_count += 1
+        self._frame_arrived()
+        if self._on_frame is not None:
+            try:
+                self._on_frame(raw)
+            except Exception:
+                pass
+        if self._loop is not None:
+            try:
+                self._loop.call_soon_threadsafe(self._queue.put_nowait, raw)
+            except RuntimeError:  # the loop is gone
+                pass
+
+    # -- to be implemented by the transports ----------------------------
+
+    async def _open(self):
+        raise NotImplementedError
+
+    async def _close(self):
+        raise NotImplementedError
+
+    async def _write(self, frame):
+        raise NotImplementedError

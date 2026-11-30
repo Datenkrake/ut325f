@@ -1,0 +1,692 @@
+/* The UT325F web UI.
+ *
+ * The browser is only a view: the server owns the device, the history and
+ * the MQTT publisher.  The live values and the state arrive over SSE, the
+ * commands go to the REST endpoints.
+ */
+'use strict';
+
+const CHANNELS = ['CH1', 'CH2', 'CH3', 'CH4'];
+const SERIES = [
+  { key: 'ch1', label: 'CH1', color: '#4da3ff' },
+  { key: 'ch2', label: 'CH2', color: '#4ec9a0' },
+  { key: 'ch3', label: 'CH3', color: '#e5c07b' },
+  { key: 'ch4', label: 'CH4', color: '#c678dd' },
+  { key: 'aux', label: 'AUX (unidentified)', color: '#7f848e' },
+];
+
+const state = {
+  labels: CHANNELS.slice(),
+  auxLabel: 'AUX (unidentified)',
+  unit: 'C',
+  visible: { ch1: true, ch2: true, ch3: true, ch4: true, aux: false },
+  autoY: true,
+  window: '1',
+  customMinutes: 10,
+  plot: null,
+  times: [],
+  series: [],
+  downloadJob: null,
+  pollTimer: null,
+  lastSample: null,
+};
+
+/* ------------------------------------------------------------------ utils */
+
+function $(id) { return document.getElementById(id); }
+function $$(sel) { return Array.from(document.querySelectorAll(sel)); }
+
+function showError(message) {
+  $('error-text').textContent = message;
+  $('error-banner').classList.remove('hidden');
+}
+
+function clearError() {
+  $('error-banner').classList.add('hidden');
+}
+
+async function api(path, options) {
+  const response = await fetch(path, Object.assign({
+    headers: { 'Content-Type': 'application/json' },
+  }, options || {}));
+  let body = null;
+  try {
+    body = await response.json();
+  } catch (err) {
+    body = { ok: false, detail: 'the server answered with an unreadable body' };
+  }
+  if (!body || body.ok === false) {
+    const detail = (body && body.detail) || ('the request failed (' + response.status + ')');
+    showError(detail);
+    const error = new Error(detail);
+    error.body = body;
+    throw error;
+  }
+  return body;
+}
+
+function post(path, payload) {
+  return api(path, { method: 'POST', body: JSON.stringify(payload || {}) });
+}
+
+function put(path, payload) {
+  return api(path, { method: 'PUT', body: JSON.stringify(payload || {}) });
+}
+
+function fmt(value, digits) {
+  if (value === null || value === undefined || Number.isNaN(value)) return '--';
+  return value.toFixed(digits === undefined ? 2 : digits);
+}
+
+/* ------------------------------------------------------------------ graph */
+
+function visibleSeries() {
+  return SERIES.filter((s) => state.visible[s.key]);
+}
+
+/* uPlot works in "mode 1": the data is an array of arrays, the first one
+ * holds the x values (the timestamps) and every further one the values of a
+ * series.  The series list starts with a placeholder for the x axis.
+ */
+function plotData() {
+  const data = [state.times.slice()];
+  visibleSeries().forEach((s, index) => {
+    data.push(state.series[index].data.slice());
+  });
+  return data;
+}
+
+function buildPlot() {
+  const width = $('graph').clientWidth;
+  const height = $('graph').clientHeight;
+  const visible = visibleSeries();
+
+  // The graph is redrawn from scratch when the series change, so the
+  // buffers are reset here - the history is loaded again afterwards.
+  state.times = [];
+  state.series = visible.map(() => ({ data: [] }));
+
+  const series = [{}].concat(visible.map((s) => ({
+    label: s.label,
+    stroke: s.color,
+    width: s.key === 'aux' ? 1 : 1.5,
+    points: { show: false },
+  })));
+
+  const options = {
+    width: width,
+    height: height,
+    series: series,
+    cursor: { drag: { x: true, y: false }, focus: { prox: 30 } },
+    scales: { x: { time: true } },
+    axes: [
+      { stroke: '#8b93a1', grid: { stroke: '#2f3540' }, font: '11px system-ui' },
+      {
+        stroke: '#8b93a1',
+        grid: { stroke: '#2f3540' },
+        font: '11px system-ui',
+        label: state.unit,
+        labelFont: '11px system-ui',
+        labelSize: 24,
+        size: 54,
+      },
+    ],
+    legend: { show: false },
+    hooks: {
+      setCursor: [() => refreshReadout()],
+      drawAxes: [() => updateUnitLabel()],
+    },
+  };
+
+  if (state.plot) {
+    state.plot.destroy();
+  }
+  state.plot = new uPlot(options, plotData(), $('graph'));
+  state.plot.setScale('y', { auto: state.autoY });
+  window.__ut325f = state;
+
+  // Double click resets the zoom to the preset window.
+  $('graph').ondblclick = () => {
+    if (state.autoY) state.plot.setScale('y', { auto: true });
+    applyWindow(state.window);
+  };
+
+  // The wheel zooms the time axis.
+  $('graph').addEventListener('wheel', (event) => {
+    event.preventDefault();
+    const range = state.plot.scales.x.max - state.plot.scales.x.min;
+    const factor = event.deltaY > 0 ? 1.2 : 1 / 1.2;
+    const center = (state.plot.scales.x.max + state.plot.scales.x.min) / 2;
+    const half = Math.max(5, (range * factor) / 2);
+    state.plot.setScale('x', { min: center - half, max: center + half });
+  }, { passive: false });
+}
+
+function updateUnitLabel() {
+  const plot = state.plot;
+  if (!plot) return;
+  const axis = plot.axes[1];
+  if (axis && axis.label !== state.unit) {
+    axis.label = state.unit;
+    plot.redraw(false, true);
+  }
+}
+
+function pushSample(sample) {
+  state.lastSample = sample;
+  const t = sample.t;
+  const values = sample.ch.concat([sample.aux]);
+  const visible = visibleSeries();
+  visible.forEach((s, index) => {
+    const key = s.key === 'aux' ? 4 : ['ch1', 'ch2', 'ch3', 'ch4'].indexOf(s.key);
+    state.series[index].data.push(values[key]);
+  });
+  state.times.push(t);
+  // Keep the buffer bounded - the server keeps the full history anyway.
+  if (state.times.length > 20000) {
+    state.times.shift();
+    state.series.forEach((bucket) => bucket.data.shift());
+  }
+  state.plot.setData(plotData());
+}
+
+function applyWindow(which) {
+  state.window = which;
+  const now = Date.now() / 1000;
+  let from = null;
+  let to = null;
+  if (which === 'all') {
+    from = undefined;
+    to = undefined;
+  } else if (which === 'custom') {
+    from = now - state.customMinutes * 60;
+  } else {
+    from = now - Number(which) * 60;
+  }
+
+  const query = [];
+  if (from !== null && from !== undefined) query.push('from=' + from);
+  if (to !== null && to !== undefined) query.push('to=' + to);
+
+  api('/api/history' + (query.length ? '?' + query.join('&') : ''))
+    .then((body) => {
+      const visible = visibleSeries();
+      state.times = body.t.slice();
+      state.series = visible.map((s) => ({
+        data: (body[s.key] || []).slice(),
+      }));
+      state.plot.setData(plotData());
+      if (state.autoY) state.plot.setScale('y', { auto: true });
+      if (from !== undefined && to !== undefined) {
+        state.plot.setScale('x', { min: from, max: to });
+      } else if (from !== undefined) {
+        state.plot.setScale('x', { min: from, max: undefined });
+      } else {
+        state.plot.setScale('x', { min: undefined, max: undefined });
+      }
+    })
+    .catch(() => { /* the error banner already shows it */ });
+}
+
+function refreshReadout() {
+  const readout = $('graph-readout');
+  const plot = state.plot;
+  if (!plot || plot.cursor.idx === null || plot.cursor.idx === undefined) {
+    readout.textContent = 'move the pointer over the graph for the values';
+    return;
+  }
+  const idx = plot.cursor.idx;
+  const parts = visibleSeries().map((s, i) => {
+    const value = state.series[i] ? state.series[i].data[idx] : null;
+    return s.label + ' ' + fmt(value);
+  });
+  const time = state.times[idx] ? new Date(state.times[idx] * 1000) : null;
+  readout.textContent = (time ? time.toLocaleTimeString() : '') + '  ' + parts.join('   ');
+}
+
+/* ------------------------------------------------------------------ values */
+
+function updateValues(sample) {
+  state.unit = sample.unit || state.unit;
+  const chans = $$('#values .chan');
+  for (let i = 0; i < 4; i += 1) {
+    const el = chans[i];
+    el.querySelector('.chan-value').textContent = fmt(sample.ch[i]);
+    const probe = el.querySelector('.probe');
+    probe.classList.toggle('on', !!sample.probe[i]);
+    probe.title = sample.probe[i] ? 'a thermocouple is attached' : 'no thermocouple';
+  }
+  const aux = chans[4];
+  aux.querySelector('.chan-value').textContent = fmt(sample.aux);
+}
+
+/* ------------------------------------------------------------------ state */
+
+function applyLink(link) {
+  const dot = $('link-dot');
+  dot.className = 'dot ' + (link.state || 'disconnected');
+  $('link-state').textContent = link.state || 'disconnected';
+  $('link-transport').textContent = link.transport || '-';
+  if (link.age_s === null || link.age_s === undefined) {
+    $('link-age').textContent = 'no frame yet';
+  } else {
+    $('link-age').textContent = 'last frame ' + link.age_s.toFixed(1) + ' s ago';
+  }
+  $('link-rate').textContent = link.rate_hz ? link.rate_hz.toFixed(2) + ' Hz' : '';
+
+  const ble = link.transport === 'ble';
+  const warning = $('control-warning');
+  if (ble) {
+    warning.textContent = 'The Bluetooth link is read only - the control of the '
+      + 'meter is only available over USB.';
+    warning.classList.remove('hidden');
+  } else {
+    warning.classList.add('hidden');
+  }
+  $$('#tabs [data-page="settings"] .btn, #tabs [data-page="recording"] .btn, '
+    + '#tabs [data-page="records"] .btn')
+    .forEach((btn) => { btn.disabled = ble; });
+}
+
+function applyDevice(device) {
+  if (!device) return;
+  const settings = device.settings;
+  if (settings) {
+    $('set-hold').checked = settings.hold;
+    $('set-ble').checked = settings.bluetooth;
+    $('set-interval').value = settings.interval;
+    $('set-unit').value = settings.unit;
+    $('ro-measure').textContent = settings.measure_mode_name;
+    $('ro-difference').textContent = settings.difference_mode_name;
+    $('ro-mains').textContent = settings.mains_frequency_name;
+    $('ro-poweroff').textContent = settings.auto_power_off ? 'on' : 'off';
+    state.unit = settings.unit;
+  }
+  const record = $('record-state');
+  if (device.recording) {
+    record.textContent = 'recording';
+    record.className = 'pill on';
+  } else {
+    record.textContent = 'stopped';
+    record.className = 'pill off';
+  }
+  if (device.record_count !== null && device.record_count !== undefined) {
+    $('record-count').textContent = device.record_count;
+  }
+}
+
+function applyConfig(config) {
+  if (!config) return;
+  const labels = (config.channels && config.channels.labels) || CHANNELS;
+  state.labels = labels.slice();
+  state.auxLabel = (config.channels && config.channels.aux_label) || 'AUX (unidentified)';
+  $$('.chan-label-input').forEach((input, i) => { input.value = state.labels[i] || CHANNELS[i]; });
+  $('aux-label').textContent = state.auxLabel;
+  SERIES[4].label = state.auxLabel;
+
+  const mqtt = config.mqtt || {};
+  $('mqtt-enabled').checked = !!mqtt.enabled;
+  $('mqtt-host').value = mqtt.host || '';
+  $('mqtt-port').value = mqtt.port || 1883;
+  $('mqtt-prefix').value = mqtt.prefix || 'UT325F';
+}
+
+function applyMqtt(mqtt) {
+  if (!mqtt) return;
+  const pill = $('mqtt-state');
+  if (!mqtt.enabled) {
+    pill.textContent = 'disabled';
+    pill.className = 'pill';
+  } else if (mqtt.connected) {
+    pill.textContent = 'connected to ' + mqtt.host;
+    pill.className = 'pill on';
+  } else {
+    pill.textContent = mqtt.error || 'not connected';
+    pill.className = 'pill off';
+  }
+}
+
+/* ------------------------------------------------------------------ stream */
+
+function connectStream() {
+  const source = new EventSource('/api/stream');
+  source.addEventListener('state', (event) => {
+    const snapshot = JSON.parse(event.data);
+    applyLink(snapshot.link);
+    applyDevice(snapshot.device);
+    applyConfig(snapshot.config);
+    applyMqtt(snapshot.mqtt);
+  });
+  source.addEventListener('sample', (event) => {
+    clearError();
+    const sample = JSON.parse(event.data);
+    updateValues(sample);
+    pushSample(sample);
+  });
+  source.addEventListener('link', (event) => applyLink(JSON.parse(event.data)));
+  source.addEventListener('device', (event) => applyDevice(JSON.parse(event.data)));
+  source.addEventListener('mqtt', (event) => applyMqtt(JSON.parse(event.data)));
+  source.addEventListener('config', (event) => applyConfig(JSON.parse(event.data)));
+  source.addEventListener('log', (event) => {
+    const data = JSON.parse(event.data);
+    showError(data.message);
+  });
+  source.onerror = () => {
+    // The browser reconnects on its own; the banner shows the link state.
+  };
+}
+
+/* ------------------------------------------------------------------ actions */
+
+async function refreshSnapshot() {
+  try {
+    const snapshot = await api('/api/state');
+    applyLink(snapshot.link);
+    applyDevice(snapshot.device);
+    applyConfig(snapshot.config);
+    applyMqtt(snapshot.mqtt);
+  } catch (err) { /* the banner shows it */ }
+}
+
+function wireUp() {
+  // -- the tabs
+  $$('.tab').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      $$('.tab').forEach((t) => t.classList.remove('active'));
+      $$('.tab-page').forEach((p) => p.classList.remove('active'));
+      tab.classList.add('active');
+      const page = document.querySelector('.tab-page[data-page="' + tab.dataset.tab + '"]');
+      if (page) page.classList.add('active');
+      if (tab.dataset.tab === 'logs') refreshLogs();
+    });
+  });
+
+  // -- the window presets
+  $$('#window-presets .btn[data-window]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      $$('#window-presets .btn[data-window]').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      applyWindow(btn.dataset.window);
+    });
+  });
+  $('btn-custom-window').addEventListener('click', () => {
+    state.customMinutes = Number($('custom-minutes').value) || 10;
+    $$('#window-presets .btn[data-window]').forEach((b) => b.classList.remove('active'));
+    applyWindow('custom');
+  });
+
+  // -- the Y axis
+  $('btn-auto-y').addEventListener('click', () => {
+    state.autoY = !state.autoY;
+    $('btn-auto-y').classList.toggle('active', state.autoY);
+    state.plot.setScale('y', state.autoY ? { auto: true } : { auto: false });
+  });
+  $('btn-reset-zoom').addEventListener('click', () => {
+    state.plot.setScale('x', { min: undefined, max: undefined });
+    if (state.autoY) state.plot.setScale('y', { auto: true });
+    applyWindow(state.window);
+  });
+  // -- the series toggles
+  const toggles = $('series-toggles');
+  SERIES.forEach((s) => {
+    const label = document.createElement('label');
+    label.style.display = 'inline-flex';
+    label.style.alignItems = 'center';
+    label.style.gap = '.2rem';
+    label.style.marginRight = '.5rem';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.checked = state.visible[s.key];
+    box.addEventListener('change', () => {
+      state.visible[s.key] = box.checked;
+      buildPlot();
+      applyWindow(state.window);
+    });
+    const text = document.createElement('span');
+    text.textContent = s.label;
+    text.style.color = s.color;
+    label.appendChild(box);
+    label.appendChild(text);
+    toggles.appendChild(label);
+  });
+
+  // -- the link
+  $('btn-usb').addEventListener('click', () => post('/api/link/switch', { transport: 'usb' }));
+  $('btn-ble').addEventListener('click', () => post('/api/link/switch', { transport: 'ble' }));
+  $('btn-disconnect').addEventListener('click', () => post('/api/link/disconnect'));
+  $('btn-error-dismiss').addEventListener('click', clearError);
+
+  // -- the settings
+  $('btn-apply-settings').addEventListener('click', async () => {
+    const body = {
+      hold: $('set-hold').checked,
+      bluetooth: $('set-ble').checked,
+      interval: Number($('set-interval').value),
+      unit: $('set-unit').value,
+    };
+    try {
+      await post('/api/device/settings', body);
+      clearError();
+      await refreshSnapshot();
+    } catch (err) { /* the banner shows it */ }
+  });
+  $('btn-set-clock').addEventListener('click', async () => {
+    try {
+      await post('/api/device/clock', { timestamp: Date.now() / 1000 });
+      clearError();
+    } catch (err) { /* the banner shows it */ }
+  });
+  $$('.chan-label-input').forEach((input, i) => {
+    input.addEventListener('change', () => {
+      state.labels[i] = input.value;
+      SERIES[i].label = input.value;
+      put('/api/config', { channels: { labels: state.labels } });
+    });
+  });
+
+  // -- the known state
+  $('btn-known-state').addEventListener('click', async () => {
+    let snapshot;
+    try {
+      snapshot = await api('/api/state');
+    } catch (err) {
+      return;
+    }
+    const before = (snapshot.device && snapshot.device.settings) || {};
+    const rows = [
+      ['HOLD', 'off'],
+      ['Measure mode', 'normal'],
+      ['Difference mode', 'normal'],
+      ['Temperature unit', 'C'],
+      ['Mains frequency', '50 Hz'],
+      ['Sampling interval', '1 s'],
+      ["The meter's Bluetooth", 'on'],
+    ];
+    const table = $('known-state-table');
+    table.innerHTML = '';
+    rows.forEach(([name, target]) => {
+      const tr = document.createElement('tr');
+      const th = document.createElement('th');
+      th.textContent = name;
+      const td = document.createElement('td');
+      const current = before[name.toLowerCase().replace(/[' ]/g, '_')];
+      td.textContent = (current === undefined || current === null)
+        ? '→ ' + target
+        : (String(current) === String(target) ? 'already ' + target : String(current) + ' → ' + target);
+      tr.appendChild(th);
+      tr.appendChild(td);
+      table.appendChild(tr);
+    });
+    $('dlg-known-state').showModal();
+  });
+  $('btn-known-state-confirm').addEventListener('click', async (event) => {
+    event.preventDefault();
+    try {
+      const result = await post('/api/device/known-state', { confirm: true });
+      clearError();
+      showDiff(result.data);
+      await refreshSnapshot();
+    } catch (err) { /* the banner shows it */ }
+  });
+
+  // -- the recording
+  $('btn-record-start').addEventListener('click', () => post('/api/device/recording', { action: 'start' }));
+  $('btn-record-stop').addEventListener('click', () => post('/api/device/recording', { action: 'stop' }));
+
+  // -- the records
+  $('btn-download').addEventListener('click', async () => {
+    const blocks = $('download-blocks').value;
+    const body = { format: $('download-format').value };
+    if (blocks) body.blocks = Number(blocks);
+    try {
+      const result = await post('/api/device/records/download', body);
+      state.downloadJob = result.data.id;
+      $('btn-download-cancel').disabled = false;
+      pollJob();
+    } catch (err) { /* the banner shows it */ }
+  });
+  $('btn-download-cancel').addEventListener('click', async () => {
+    if (!state.downloadJob) return;
+    await post('/api/jobs/' + state.downloadJob + '/cancel', {});
+  });
+  $('btn-erase').addEventListener('click', async () => {
+    let count = '-';
+    try {
+      const result = await api('/api/device/records/count');
+      count = result.data;
+    } catch (err) { /* the banner shows it */ }
+    $('erase-count').textContent = 'The meter holds ' + count + ' stored record(s).';
+    $('erase-confirm').value = '';
+    $('dlg-erase').showModal();
+  });
+  $('btn-erase-confirm').addEventListener('click', async (event) => {
+    event.preventDefault();
+    if ($('erase-confirm').value !== 'ERASE') {
+      showError('the confirmation has to be exactly ERASE');
+      return;
+    }
+    try {
+      await post('/api/device/records/erase', { confirm: 'ERASE' });
+      clearError();
+      $('dlg-erase').close();
+      await refreshSnapshot();
+    } catch (err) { /* the banner shows it */ }
+  });
+
+  // -- MQTT
+  $('btn-mqtt-save').addEventListener('click', async () => {
+    try {
+      await put('/api/config', {
+        mqtt: {
+          enabled: $('mqtt-enabled').checked,
+          host: $('mqtt-host').value,
+          port: Number($('mqtt-port').value),
+          prefix: $('mqtt-prefix').value,
+        },
+      });
+      clearError();
+      showError('The MQTT settings were saved - they take effect after a restart.');
+    } catch (err) { /* the banner shows it */ }
+  });
+  $('btn-mqtt-test').addEventListener('click', async () => {
+    try {
+      const result = await post('/api/mqtt/test', {});
+      clearError();
+      showError(result.detail);
+    } catch (err) { /* the banner shows it */ }
+  });
+
+  // -- the logs
+  $('btn-refresh-logs').addEventListener('click', refreshLogs);
+
+  // -- the resize
+  window.addEventListener('resize', () => {
+    if (!state.plot) return;
+    state.plot.setSize({ width: $('graph').clientWidth, height: $('graph').clientHeight });
+  });
+}
+
+function showDiff(data) {
+  if (!data || !data.before || !data.final) return;
+  const table = $('diff-table');
+  table.innerHTML = '';
+  Object.keys(data.final).forEach((key) => {
+    const tr = document.createElement('tr');
+    const th = document.createElement('th');
+    th.textContent = key;
+    const td = document.createElement('td');
+    const before = data.before[key];
+    const after = data.final[key];
+    td.textContent = String(before) === String(after)
+      ? String(after)
+      : String(before) + ' → ' + String(after);
+    tr.appendChild(th);
+    tr.appendChild(td);
+    table.appendChild(tr);
+  });
+  $('dlg-diff').showModal();
+}
+
+async function refreshLogs() {
+  try {
+    const result = await api('/api/events?lines=200');
+    $('log-lines').textContent = (result.lines || []).join('\n');
+  } catch (err) { /* the banner shows it */ }
+}
+
+function pollJob() {
+  if (!state.downloadJob) return;
+  api('/api/jobs/' + state.downloadJob)
+    .then((job) => {
+      const bar = document.querySelector('#download-progress .bar');
+      const text = document.querySelector('#download-progress .text');
+      bar.style.width = Math.round(job.progress * 100) + '%';
+      text.textContent = job.state === 'running'
+        ? Math.round(job.progress * 100) + '%'
+        : job.detail;
+      if (job.state === 'running') {
+        setTimeout(pollJob, 500);
+      } else {
+        state.downloadJob = null;
+        $('btn-download-cancel').disabled = true;
+        loadRecordFiles();
+      }
+    })
+    .catch(() => { state.downloadJob = null; });
+}
+
+async function loadRecordFiles() {
+  try {
+    const result = await api('/api/records');
+    const list = $('record-files');
+    list.innerHTML = '';
+    (result.files || []).forEach((file) => {
+      const li = document.createElement('li');
+      const link = document.createElement('a');
+      link.href = '/api/records/' + encodeURIComponent(file.name);
+      link.textContent = file.name;
+      link.style.color = '#4da3ff';
+      const size = document.createElement('span');
+      size.textContent = '  ' + Math.round(file.size / 1024) + ' kB  '
+        + new Date(file.modified * 1000).toLocaleString();
+      size.style.color = '#8b93a1';
+      li.appendChild(link);
+      li.appendChild(size);
+      list.appendChild(li);
+    });
+  } catch (err) { /* the banner shows it */ }
+}
+
+/* ------------------------------------------------------------------ start */
+
+function start() {
+  buildPlot();
+  wireUp();
+  connectStream();
+  refreshSnapshot();
+  applyWindow('1');
+  loadRecordFiles();
+  state.pollTimer = setInterval(refreshSnapshot, 5000);
+}
+
+document.addEventListener('DOMContentLoaded', start);

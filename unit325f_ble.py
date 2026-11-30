@@ -7,109 +7,53 @@ USB, as notifications on characteristic ff02 of service ff12.
 Usage:
     unit325f_ble.py [seconds]
 """
-import struct
+import os
 import sys
 import time
 
-import dbus
-from dbus.mainloop.glib import DBusGMainLoop
-from gi.repository import GLib
-
-ADDRESS = "40:00:00:00:00:00"
-SYNC = b"\xaa\x55"
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from ut325f import protocol as proto
+from ut325f.link.ble_link import BleLink
 
 
 def decode_frame(frame):
     """Decode one measurement frame."""
-    if len(frame) < 56 or frame[:2] != SYNC:
+    if len(frame) < 56 or frame[:2] != proto.SYNC:
         return None
-    f = lambda off: struct.unpack("<f", frame[off:off + 4])[0]
-    ok = struct.unpack(">H", frame[54:56])[0] == sum(frame[:54]) & 0xFFFF
-    return {
-        "ch": [f(5), f(9), f(13), f(17)],
-        "status": frame[21:25],
-        "aux": f(45),
-        "ok": ok,
-    }
+    decoded = proto.decode_measurement(proto.frame_body(frame))
+    decoded["ok"] = proto.checksum_ok(frame)
+    return decoded
 
 
 def main():
     seconds = float(sys.argv[1]) if len(sys.argv) > 1 else 15.0
-    DBusGMainLoop(set_as_default=True)
-    bus = dbus.SystemBus()
-    manager = dbus.Interface(bus.get_object("org.bluez", "/"),
-                              "org.freedesktop.DBus.ObjectManager")
-
-    device_path = None
-    for path, props in manager.GetManagedObjects().items():
-        if "org.bluez.Device1" in props and \
-                str(props["org.bluez.Device1"].get("Address", "")).upper() == ADDRESS.upper():
-            device_path = path
-            break
-    if not device_path:
-        sys.exit("device %s not known to BlueZ" % ADDRESS)
-
-    def connected():
-        return manager.GetManagedObjects()[device_path]["org.bluez.Device1"].get("Connected")
-
-    if not connected():
-        dev = dbus.Interface(bus.get_object("org.bluez", device_path), "org.bluez.Device1")
-        try:
-            dev.Connect(timeout=15)
-        except dbus.DBusException as exc:
-            print("connect: %s" % exc, flush=True)
-        for _ in range(75):
-            time.sleep(0.2)
-            if connected():
-                break
-    if not connected():
-        sys.exit("could not connect over BLE")
-
-    frames = []
-
-    def on_value(interface, changed, invalidated, path=None):
-        if changed and "Value" in changed:
-            frames.append(bytes(changed["Value"]))
-
-    subscribed = []
-    for path in sorted(manager.GetManagedObjects()):
-        if path.startswith(device_path + "/service") and "/char" in path and "/desc" not in path:
-            obj = bus.get_object("org.bluez", path)
-            ch = dbus.Interface(obj, "org.freedesktop.DBus.Properties").GetAll(
-                "org.bluez.GattCharacteristic1")
-            flags = [str(f) for f in ch.get("Flags", [])]
-            if "notify" in flags or "indicate" in flags:
-                bus.add_signal_receiver(on_value,
-                                        signal_name="PropertiesChanged",
-                                        dbus_interface="org.freedesktop.DBus.Properties",
-                                        path=path,
-                                        path_keyword="path")
-                try:
-                    dbus.Interface(obj, "org.bluez.GattCharacteristic1").StartNotify()
-                    subscribed.append(str(ch.get("UUID")))
-                    print("subscribed %s (handle 0x%04x)"
-                          % (ch.get("UUID"), int(ch.get("Handle", 0))), flush=True)
-                except dbus.DBusException as exc:
-                    print("  StartNotify failed: %s" % exc, flush=True)
-
+    link = BleLink()
+    link.open_sync()
+    for entry in link.subscribed:
+        print("subscribed %s (handle 0x%04x)" % (entry["uuid"], entry["handle"]),
+              flush=True)
     print("listening for %.0f s ..." % seconds, flush=True)
-    loop = GLib.MainLoop()
-    GLib.timeout_add(int(seconds * 1000), loop.quit)
-    loop.run()
 
+    stop_at = time.time() + seconds
     shown = 0
-    for raw in frames:
-        decoded = decode_frame(raw)
+    total = 0
+    while time.time() < stop_at:
+        frame = link.next_frame(timeout=max(0.1, stop_at - time.time()))
+        if frame is None:
+            break
+        total += 1
+        decoded = decode_frame(frame)
         if decoded:
-            ch = " ".join("T%d %8.3f" % (i + 1, v) for i, v in enumerate(decoded["ch"]))
+            ch = " ".join(f"T{i + 1} {v:8.3f}" for i, v in enumerate(decoded["ch"]))
             print("%s | aux %8.3f | %s%s"
                   % (ch, decoded["aux"],
                      " ".join("%02x" % s for s in decoded["status"]),
                      "" if decoded["ok"] else "  [bad checksum]"), flush=True)
             shown += 1
         else:
-            print("raw %s" % raw.hex(" "), flush=True)
-    print("%d notifications, %d measurement frames" % (len(frames), shown), flush=True)
+            print("raw %s" % frame.hex(" "), flush=True)
+    link.close_sync()
+    print("%d notifications, %d measurement frames" % (total, shown), flush=True)
 
 
 if __name__ == "__main__":

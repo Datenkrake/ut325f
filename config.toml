@@ -1,0 +1,66 @@
+# The configuration of the UT325F app.
+#
+# Every value can be overridden by an environment variable (UT325F_*) or by a
+# command line flag - see `ut325f --help`.
+#
+# The app writes its log and the downloaded records below `log.directory`.
+
+[server]
+# The app only listens on the loopback interface; it has no authentication.
+host = "127.0.0.1"
+port = 8765
+
+[link]
+# The transport the app opens on start: "usb", "ble" or "simulator".
+transport = "usb"
+# The meter's serial port. The CH340 re-enumerates as ttyUSB0/ttyUSB1, so the
+# stable by-id link is preferred when it exists.
+port = "/dev/ttyUSB0"
+baud = 115200
+# The meter's Bluetooth address, used when the scan does not find it.
+ble_address = "40:00:00:00:00:00"
+# Set the clock of the meter when the link comes up.
+sync_clock = true
+
+[history]
+# How long the samples are kept in the ring buffer.
+retention_hours = 24
+# The biggest number of points per series that goes to the browser.
+max_points = 2000
+
+[mqtt]
+# Publishing is off until it is switched on here (or with --mqtt).
+enabled = false
+host = "localhost"
+port = 1883
+username = ""
+password = ""
+# The topic prefix. The k3s layout is UT325F/{parameter}/state/{location}.
+prefix = "UT325F"
+# Publish when a value moved by more than this many degrees ...
+change = 0.05
+# ... and at least this often, so the retained state never goes stale.
+heartbeat = 60
+# Never publish more often than this (the meter sends a frame per second).
+min_publish = 10
+
+[log]
+# The directory the app writes to.
+directory = "data"
+# The rotating sample CSV and the rotating event log.
+samples = "samples.csv"
+events = "app.log"
+# Rotate daily or when the file reaches this size; the old files are kept.
+rotate_days = 1
+rotate_bytes = 10485760
+keep = 7
+# Write the raw frames to data/frames.bin (for debugging).
+raw_frames = false
+
+[channels]
+# The labels of the four channels - they are editable in the UI too.
+labels = ["CH1", "CH2", "CH3", "CH4"]
+# The auxiliary value has no known meaning, so it is only labelled.
+aux_label = "AUX (unidentified)"
+# The auxiliary value is off by default.
+aux_visible = false

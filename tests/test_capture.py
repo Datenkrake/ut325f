@@ -5,7 +5,6 @@ The capture was taken from the meter on 2026-11-28: a 0x32 request for block 0
 followed by the meter's answer.
 """
 import os
-import struct
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

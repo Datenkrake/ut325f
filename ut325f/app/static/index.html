@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UT325F</title>
+<link rel="stylesheet" href="/static/vendor/uPlot.min.css">
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+
+<header id="link-banner" class="banner">
+  <span class="dot" id="link-dot"></span>
+  <span id="link-state">disconnected</span>
+  <span class="sep">|</span>
+  <span id="link-transport">-</span>
+  <span class="sep">|</span>
+  <span id="link-age">no frame yet</span>
+  <span class="sep">|</span>
+  <span id="link-rate">-</span>
+  <span class="grow"></span>
+  <button id="btn-usb" class="btn">Use USB</button>
+  <button id="btn-ble" class="btn">Use Bluetooth</button>
+  <button id="btn-disconnect" class="btn">Disconnect</button>
+</header>
+
+<div id="error-banner" class="banner error hidden">
+  <span id="error-text"></span>
+  <button id="btn-error-dismiss" class="btn small">Dismiss</button>
+</div>
+
+<main>
+  <section id="values">
+    <div class="chan" data-ch="0">
+      <div class="chan-label"><input class="chan-label-input" value="CH1" size="4"> <span class="probe"></span></div>
+      <div class="chan-value">--</div>
+    </div>
+    <div class="chan" data-ch="1">
+      <div class="chan-label"><input class="chan-label-input" value="CH2" size="4"> <span class="probe"></span></div>
+      <div class="chan-value">--</div>
+    </div>
+    <div class="chan" data-ch="2">
+      <div class="chan-label"><input class="chan-label-input" value="CH3" size="4"> <span class="probe"></span></div>
+      <div class="chan-value">--</div>
+    </div>
+    <div class="chan" data-ch="3">
+      <div class="chan-label"><input class="chan-label-input" value="CH4" size="4"> <span class="probe"></span></div>
+      <div class="chan-value">--</div>
+    </div>
+    <div class="chan aux" data-ch="aux">
+      <div class="chan-label"><span id="aux-label">AUX (unidentified)</span> <span class="probe"></span></div>
+      <div class="chan-value">--</div>
+    </div>
+  </section>
+
+  <section id="graph-section">
+    <div id="graph-toolbar">
+      <div class="group" id="window-presets">
+        <button class="btn small active" data-window="1">1 min</button>
+        <button class="btn small" data-window="5">5 min</button>
+        <button class="btn small" data-window="15">15 min</button>
+        <button class="btn small" data-window="60">60 min</button>
+        <button class="btn small" data-window="all">All</button>
+        <span class="custom">
+          last <input id="custom-minutes" type="number" min="1" value="10" size="3"> min
+          <button id="btn-custom-window" class="btn small">Apply</button>
+        </span>
+      </div>
+      <div class="group">
+        <button id="btn-auto-y" class="btn small active">Auto Y</button>
+        <button id="btn-reset-zoom" class="btn small">Reset zoom</button>
+      </div>
+      <div class="group" id="series-toggles"></div>
+    </div>
+    <div id="graph"></div>
+    <div id="graph-readout">move the pointer over the graph for the values</div>
+  </section>
+
+  <section id="tabs">
+    <nav>
+      <button class="tab active" data-tab="settings">Settings</button>
+      <button class="tab" data-tab="recording">Recording</button>
+      <button class="tab" data-tab="records">Records</button>
+      <button class="tab" data-tab="mqtt">MQTT</button>
+      <button class="tab" data-tab="logs">Logs</button>
+    </nav>
+
+    <div class="tab-page active" data-page="settings">
+      <div id="control-warning" class="warning hidden"></div>
+      <table class="settings">
+        <tr><th>HOLD</th><td><input type="checkbox" id="set-hold"></td>
+            <td>the meter keeps the reading</td></tr>
+        <tr><th>Bluetooth</th><td><input type="checkbox" id="set-ble"></td>
+            <td>the meter's own Bluetooth</td></tr>
+        <tr><th>Sampling interval</th><td>
+            <input type="number" id="set-interval" min="1" max="255" value="1"> s</td>
+            <td>how often the meter stores a record</td></tr>
+        <tr><th>Temperature unit</th><td>
+            <select id="set-unit"><option value="C">°C</option><option value="F">°F</option><option value="K">K</option></select></td>
+            <td>the unit of the readings</td></tr>
+      </table>
+      <div class="actions">
+        <button id="btn-apply-settings" class="btn">Apply the settings</button>
+        <button id="btn-set-clock" class="btn">Set the clock</button>
+      </div>
+      <h3>Read only</h3>
+      <table class="settings">
+        <tr><th>Measure mode</th><td id="ro-measure">-</td></tr>
+        <tr><th>Difference mode</th><td id="ro-difference">-</td></tr>
+        <tr><th>Mains frequency</th><td id="ro-mains">-</td></tr>
+        <tr><th>Auto power off</th><td id="ro-poweroff">-</td></tr>
+      </table>
+      <h3>Reset to the known state</h3>
+      <p class="hint">The meter is reset to the factory settings (the stored
+        records are kept), the interval is set to one second, the Bluetooth is
+        turned on and the recording is started.  HOLD, the measure mode and
+        the difference mode only change this way.</p>
+      <button id="btn-known-state" class="btn danger">Reset to the known state</button>
+    </div>
+
+    <div class="tab-page" data-page="recording">
+      <p class="hint">The device recording is the meter's own memory.  It is
+        started and stopped with the command 0x45.</p>
+      <div class="actions">
+        <button id="btn-record-start" class="btn">Start the recording</button>
+        <button id="btn-record-stop" class="btn">Stop the recording</button>
+        <span id="record-state" class="pill">unknown</span>
+      </div>
+      <p>Stored records: <strong id="record-count">-</strong></p>
+    </div>
+
+    <div class="tab-page" data-page="records">
+      <h3>Download</h3>
+      <p class="hint">The download runs while the live stream continues - the
+        meter interleaves the record blocks with its measurement frames.</p>
+      <div class="actions">
+        <select id="download-format"><option value="csv">CSV</option><option value="json">JSON</option></select>
+        <input type="number" id="download-blocks" placeholder="all blocks" min="1" style="width:9em">
+        <button id="btn-download" class="btn">Download</button>
+        <button id="btn-download-cancel" class="btn" disabled>Cancel</button>
+      </div>
+      <div id="download-progress" class="progress"><div class="bar"></div><span class="text"></span></div>
+
+      <h3>Downloaded files</h3>
+      <ul id="record-files" class="files"></ul>
+
+      <h3>Erase</h3>
+      <p class="hint">Erasing removes every stored record from the meter.  This
+        cannot be undone.</p>
+      <button id="btn-erase" class="btn danger">Erase the stored records</button>
+    </div>
+
+    <div class="tab-page" data-page="mqtt">
+      <p class="hint">The readings are published to MQTT in degrees Celsius,
+        whatever unit the meter is set to.  The topics follow the k3s layout,
+        so the Home Assistant entities and the Grafana dashboard keep
+        working.</p>
+      <table class="settings">
+        <tr><th>Publishing</th><td><input type="checkbox" id="mqtt-enabled"></td>
+            <td>off until it is switched on</td></tr>
+        <tr><th>Broker</th><td><input id="mqtt-host" size="24"></td>
+            <td>host and port</td></tr>
+        <tr><th>Port</th><td><input id="mqtt-port" type="number" size="6"></td>
+            <td></td></tr>
+        <tr><th>Prefix</th><td><input id="mqtt-prefix" size="12"></td>
+            <td>the topic prefix</td></tr>
+      </table>
+      <div class="actions">
+        <button id="btn-mqtt-save" class="btn">Save</button>
+        <button id="btn-mqtt-test" class="btn">Test the connection</button>
+        <span id="mqtt-state" class="pill">disabled</span>
+      </div>
+      <h3>Topics</h3>
+      <ul class="topics">
+        <li><code>UT325F/temperature/state/CH1..CH4</code> - the channel temperatures in °C</li>
+        <li><code>UT325F/aux/state/AUX</code> - the auxiliary value in °C</li>
+        <li><code>UT325F/probe/state/CH1..CH4</code> - 1 when a thermocouple is attached</li>
+        <li><code>UT325F/unit/state</code> - the unit the meter is set to</li>
+        <li><code>UT325F/link/state</code> - the link state</li>
+        <li><code>UT325F/status</code> - online or offline</li>
+      </ul>
+    </div>
+
+    <div class="tab-page" data-page="logs">
+      <h3>Event log</h3>
+      <div class="actions">
+        <button id="btn-refresh-logs" class="btn">Refresh</button>
+      </div>
+      <pre id="log-lines" class="log"></pre>
+    </div>
+  </section>
+</main>
+
+<dialog id="dlg-erase">
+  <form method="dialog">
+    <h3>Erase the stored records</h3>
+    <p id="erase-count"></p>
+    <p>This cannot be undone.  Type <code>ERASE</code> to confirm.</p>
+    <input id="erase-confirm" autocomplete="off" placeholder="ERASE">
+    <menu>
+      <button value="cancel" class="btn">Cancel</button>
+      <button id="btn-erase-confirm" value="confirm" class="btn danger">Erase</button>
+    </menu>
+  </form>
+</dialog>
+
+<dialog id="dlg-known-state">
+  <form method="dialog">
+    <h3>Reset to the known state</h3>
+    <table class="settings" id="known-state-table"></table>
+    <p>The factory reset changes the settings that cannot be written on their
+      own: HOLD, the measure mode, the difference mode, the unit and the
+      mains frequency.  The stored records are kept.</p>
+    <menu>
+      <button value="cancel" class="btn">Cancel</button>
+      <button id="btn-known-state-confirm" value="confirm" class="btn danger">Reset</button>
+    </menu>
+  </form>
+</dialog>
+
+<dialog id="dlg-diff">
+  <form method="dialog">
+    <h3>The settings changed</h3>
+    <table class="settings" id="diff-table"></table>
+    <menu><button value="ok" class="btn">Close</button></menu>
+  </form>
+</dialog>
+
+<script src="/static/vendor/uPlot.min.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

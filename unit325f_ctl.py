@@ -11,7 +11,7 @@ Read-only commands are the default; the write commands are opt-in.
     unit325f_ctl.py raw <hex>     send an arbitrary payload, print the answers
     unit325f_ctl.py start         45 01  start recording
     unit325f_ctl.py stop          45 00  stop recording
-    unit325f_ctl.py interval <s>  43     set the storage/sampling interval (seconds)
+    unit325f_ctl.py interval <s>  43    set the storage/sampling interval (seconds)
     unit325f_ctl.py connect                the vendor's connect sequence: 30 31 35 37
     unit325f_ctl.py ble on|off             turn the meter's Bluetooth on or off
 
@@ -20,52 +20,13 @@ Framing (see PROTOCOL.md):
 The checksum is the 16-bit sum of all preceding bytes.
 """
 import argparse
-import glob
 import os
-import struct
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import unit325f_protocol as proto
-
-DEFAULT_PORT = "/dev/ttyUSB0"
-BAUD = 115200
-USB_ID = "usb-1a86_USB_Serial"
-
-
-def resolve_port(preferred=None):
-    """Find the CH340 node; the meter re-enumerates as ttyUSB0/ttyUSB1."""
-    if preferred and preferred != DEFAULT_PORT:
-        return preferred
-    for link in glob.glob("/dev/serial/by-id/*"):
-        if USB_ID in link:
-            return os.path.realpath(link)
-    nodes = sorted(glob.glob("/dev/ttyUSB*"))
-    return nodes[0] if nodes else DEFAULT_PORT
-
-
-def open_serial(port, baud=BAUD):
-    import termios
-
-    fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-    try:
-        attrs = termios.tcgetattr(fd)
-        speed = getattr(termios, f"B{baud}")
-        iflag, oflag, cflag, lflag, ispeed, ospeed, cc = attrs
-        iflag &= ~(termios.IGNBRK | termios.BRKINT | termios.PARMRK
-                   | termios.ISTRIP | termios.INLCR | termios.IGNCR
-                   | termios.ICRNL | termios.IXON)
-        oflag &= ~termios.OPOST
-        cflag &= ~(termios.CSIZE | termios.PARENB | termios.CSTOPB)
-        cflag |= termios.CS8 | termios.CREAD | termios.CLOCAL
-        termios.tcsetattr(fd, termios.TCSANOW,
-                          [iflag, oflag, cflag, lflag, speed, speed, cc])
-        termios.tcflush(fd, termios.TCIFLUSH)
-    except Exception:
-        os.close(fd)
-        raise
-    return fd
+from ut325f import protocol as proto
+from ut325f.link.serial_link import DEFAULT_PORT, open_serial, read_frames, resolve_port
 
 
 class Meter:
@@ -94,35 +55,10 @@ class Meter:
 
     def frames(self, seconds):
         """Yield every frame that arrives within ``seconds``."""
-        deadline = time.time() + seconds
-        while time.time() < deadline:
-            try:
-                chunk = os.read(self.fd, 4096)
-            except BlockingIOError:
-                time.sleep(0.02)
-                continue
-            if not chunk:
-                time.sleep(0.02)
-                continue
-            self.buf.extend(chunk)
-            while True:
-                idx = self.buf.find(proto.SYNC)
-                if idx < 0:
-                    self.buf.clear()
-                    break
-                if idx:
-                    del self.buf[:idx]
-                if len(self.buf) < 4:
-                    break
-                length = struct.unpack_from(">H", self.buf, 2)[0]
-                end = 4 + length
-                if len(self.buf) < end:
-                    break
-                frame = bytes(self.buf[:end])
-                del self.buf[:end]
-                if not proto.checksum_ok(frame):
-                    continue
-                yield frame
+        for frame in read_frames(self.fd, time.time() + seconds):
+            if self.verbose:
+                print("<- %s" % frame[:32].hex(" "))
+            yield frame
 
     def request(self, payload, timeout=3.0, want_type=None):
         """Send a payload, return the first answer frame (or None).
@@ -133,8 +69,6 @@ class Meter:
         """
         self.send(payload)
         for frame in self.frames(timeout):
-            if self.verbose:
-                print("<- %s" % frame[:32].hex(" "))
             if want_type is None or proto.frame_body(frame)[0] == want_type:
                 return frame
         return None

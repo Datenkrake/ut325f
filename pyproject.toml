@@ -15,6 +15,7 @@ ut325f = "ut325f.app.__main__:main"
 
 [dependency-groups]
 dev = [
+    "httpx2>=2.16.2",
     "pytest",
     "ruff",
 ]
@@ -39,4 +40,10 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B"]
-ignore = ["E501"]
+# The code base uses the percent format, like the tools it grew out of.
+ignore = ["E501", "UP031"]
+
+[tool.ruff.lint.per-file-ignores]
+# The tests of the old tools are kept as they are.
+"tests/test_tools.py" = ["E741", "E402"]
+"tests/test_capture.py" = ["E402"]

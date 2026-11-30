@@ -4,11 +4,43 @@ Tools for the UNI-T UT325F 4-channel thermocouple meter (and its siblings in
 the UT3xx line), reverse engineered from the vendor's own Windows app and
 verified against the hardware.
 
-Python 3, standard library only - no pyserial, no bleak.
+The repository holds two things:
 
-## Live readings
+- the **command line tools**, which use the standard library only - no
+  pyserial, no bleak, no install;
+- the **web app**, which controls the meter, shows the readings in a
+  browser and publishes them to MQTT.
 
-The meter pushes a frame per second on its own; nothing has to be sent.
+## The web app
+
+```bash
+uv sync                     # the virtual environment with fastapi and paho-mqtt
+uv run ut325f               # the app on http://127.0.0.1:8765
+```
+
+The app talks to the meter over USB, over Bluetooth LE or against a
+synthetic meter:
+
+```bash
+uv run ut325f --simulate        # the synthetic meter, no hardware needed
+uv run ut325f --port 8765       # another port
+uv run ut325f --transport ble   # start over Bluetooth
+uv run ut325f --mqtt --mqtt-host broker.local
+```
+
+The configuration lives in `config.toml`; every value can be overridden by
+an environment variable (`UT325F_*`) or by a command line flag - see
+`ut325f --help`.  The app writes its log and the downloaded records below
+`data/`.
+
+The browser shows the four channels, a graph of the last hours, the
+settings of the meter, the stored records, the MQTT state and the event
+log.  The API is documented at `/api/docs`.
+
+## The command line tools
+
+The scripts are thin wrappers around the `ut325f` package and work with a
+plain `python3`:
 
 ```bash
 python3 unit325f.py                 # stream over USB serial (/dev/ttyUSB0)
@@ -23,7 +55,7 @@ T1   23.158 T2    0.000 T3    0.000 T4    0.000 | aux   23.844 | 00 30 30 30
 
 `C` marks the channel status bytes (`00` = thermocouple attached, `30` = none).
 
-## Stored records
+### Stored records
 
 The meter keeps recordings in its internal memory. Downloading them uses the
 same serial link:
@@ -39,7 +71,7 @@ Only read-only commands are sent (`0x30` device info, `0x33` record count,
 `0x32` read records). The CSV has one row per record with the timestamp, the
 four channel temperatures, the thermocouple types and the checksum verdict.
 
-## Controlling the meter
+### Controlling the meter
 
 ```bash
 python3 unit325f_ctl.py info         # name and firmware
@@ -59,18 +91,46 @@ are kept), sets the interval back to one second and starts the recording.
 python3 unit325f_recover.py
 ```
 
-## Protocol
+## The package
+
+```
+ut325f/
+  protocol.py     the bytes on the wire: framing, checksums, the decoders
+  settings.py     the settings of the meter: the 0x35 answer and the 0x43 write
+  device.py       the meter as an object with named operations
+  records.py      the stored records: the count, the download, the erase
+  recovery.py     the reset to the known state
+  history.py      the ring buffer of the samples of the last 24 hours
+  events.py       the event bus
+  link/           the transports: serial, ble, simulator
+  app/            the web layer: config, server, mqtt, logging, static files
+```
+
+`ut325f.protocol` and everything below it uses the standard library only.
+`ut325f.app` uses fastapi, uvicorn and paho-mqtt.
+
+## The protocol
 
 `PROTOCOL.md` documents the transport, the frame layout in both directions,
 the command set, the setting ids and the record layout, with the evidence
 behind each claim.
 
+`GLOSSARY.md` names the things this project talks about - in particular the
+difference between the *Device Recording* (the meter's own memory) and the
+*App Log* (the files the app writes), and between the *link state* and the
+MQTT `online`/`offline`.
+
+`docs/adr/` holds the decisions that shaped the app.
+
 ## Tests
 
 ```bash
-python3 tests/test_capture.py    # decode the real capture in tests/
-python3 tests/test_tools.py      # both tools against a simulated meter
+uv run pytest                        # the whole suite
+python3 tests/test_capture.py        # decode the real capture in tests/
+python3 tests/test_tools.py          # both tools against a simulated meter
+python3 tools/check_ui.py            # the web UI in a real browser
 ```
 
 The vendor's Windows app (`UT325F release.exe`) is in `UT325F/`; it was used
-as the reference for the protocol.
+as the reference for the protocol.  The file is not in git - it is 16 MB of
+vendor binaries.

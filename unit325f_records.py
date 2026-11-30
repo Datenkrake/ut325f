@@ -20,46 +20,16 @@ Usage:
     unit325f_records.py --port /dev/ttyUSB1   use another port
 """
 import argparse
-import csv
-import json
 import os
-import struct
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import unit325f_protocol as proto
-
-DEFAULT_PORT = "/dev/ttyUSB0"
-BAUD = 115200
+from ut325f import protocol as proto
+from ut325f.link.serial_link import DEFAULT_PORT, open_serial, read_frames
+from ut325f.records import write_csv, write_json
 
 BLOCK_TIMEOUT = 20.0
-
-
-# --------------------------------------------------------------- serial port
-
-
-def open_serial(port, baud=BAUD):
-    """Open a serial port with stdlib termios (no pyserial needed)."""
-    import termios
-    fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-    try:
-        attrs = termios.tcgetattr(fd)
-        speed = getattr(termios, f"B{baud}")
-        iflag, oflag, cflag, lflag, ispeed, ospeed, cc = attrs
-        iflag &= ~(termios.IGNBRK | termios.BRKINT | termios.PARMRK
-                   | termios.ISTRIP | termios.INLCR | termios.IGNCR
-                   | termios.ICRNL | termios.IXON)
-        oflag &= ~termios.OPOST
-        cflag &= ~(termios.CSIZE | termios.PARENB | termios.CSTOPB)
-        cflag |= termios.CS8 | termios.CREAD | termios.CLOCAL
-        attrs = [iflag, oflag, cflag, lflag, speed, speed, cc]
-        termios.tcsetattr(fd, termios.TCSANOW, attrs)
-        termios.tcflush(fd, termios.TCIFLUSH)
-    except Exception:
-        os.close(fd)
-        raise
-    return fd
 
 
 class Meter:
@@ -81,37 +51,11 @@ class Meter:
 
     def read_frames(self, deadline):
         """Yield frames until ``deadline`` (absolute time) is reached."""
-        while time.time() < deadline:
-            try:
-                chunk = os.read(self.fd, 4096)
-            except BlockingIOError:
-                time.sleep(0.02)
-                continue
-            if not chunk:
-                time.sleep(0.02)
-                continue
-            self.buf.extend(chunk)
-            while True:
-                idx = self.buf.find(proto.SYNC)
-                if idx < 0:
-                    self.buf.clear()
-                    break
-                if idx:
-                    del self.buf[:idx]
-                if len(self.buf) < 4:
-                    break
-                length = struct.unpack_from(">H", self.buf, 2)[0]
-                end = 4 + length
-                if len(self.buf) < end:
-                    break
-                frame = bytes(self.buf[:end])
-                del self.buf[:end]
-                if not proto.checksum_ok(frame):
-                    continue
-                if self.verbose:
-                    print("<- %s" % frame[:24].hex()
-                          + ("..." if len(frame) > 24 else ""))
-                yield frame
+        for frame in read_frames(self.fd, deadline):
+            if self.verbose:
+                print("<- %s" % frame[:24].hex()
+                      + ("..." if len(frame) > 24 else ""))
+            yield frame
 
     # -- commands ----------------------------------------------------------
 
@@ -162,24 +106,6 @@ class Meter:
 
 
 # --------------------------------------------------------------------- main
-
-
-def write_csv(path, records):
-    with open(path, "w", newline="") as fh:
-        writer = csv.writer(fh)
-        writer.writerow(proto.CSV_HEADER)
-        for rec in records:
-            writer.writerow(proto.record_to_row(rec))
-
-
-def write_json(path, records):
-    out = []
-    for rec in records:
-        item = dict(rec)
-        item.pop("raw", None)
-        out.append(item)
-    with open(path, "w") as fh:
-        json.dump(out, fh, indent=1)
 
 
 def main():

@@ -22,20 +22,19 @@ Usage:
                         [--no-record] [--seconds 30]
 """
 import argparse
-import glob
 import os
-import struct
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import unit325f_protocol as proto
-
-BAUD = 115200
-USB_ID = "usb-1a86_USB_Serial"
+from ut325f import protocol as proto
+from ut325f.link.serial_link import USB_ID, open_serial, read_frames
 
 
 def find_port(preferred=None):
+    """Find the meter's serial node."""
+    import glob
+
     if preferred:
         for link in glob.glob("/dev/serial/by-id/*"):
             if USB_ID in link:
@@ -49,30 +48,8 @@ def find_port(preferred=None):
     return nodes[0] if nodes else None
 
 
-def open_serial(port, baud=BAUD):
-    import termios
-
-    fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-    try:
-        attrs = termios.tcgetattr(fd)
-        speed = getattr(termios, f"B{baud}")
-        iflag, oflag, cflag, lflag, ispeed, ospeed, cc = attrs
-        iflag &= ~(termios.IGNBRK | termios.BRKINT | termios.PARMRK
-                   | termios.ISTRIP | termios.INLCR | termios.IGNCR
-                   | termios.ICRNL | termios.IXON)
-        oflag &= ~termios.OPOST
-        cflag &= ~(termios.CSIZE | termios.PARENB | termios.CSTOPB)
-        cflag |= termios.CS8 | termios.CREAD | termios.CLOCAL
-        termios.tcsetattr(fd, termios.TCSANOW,
-                          [iflag, oflag, cflag, lflag, speed, speed, cc])
-        termios.tcflush(fd, termios.TCIFLUSH)
-    except Exception:
-        os.close(fd)
-        raise
-    return fd
-
-
 def describe(body):
+    """A human-readable description of an answer."""
     rtype = body[0]
     if rtype == proto.RESP_DEVICE_INFO and len(body) == 0x17:
         name, major, minor = proto.decode_device_info(body)
@@ -94,6 +71,8 @@ def describe(body):
 
 
 class Meter:
+    """The blocking request/response client of the recovery tool."""
+
     def __init__(self, port):
         self.fd = open_serial(port)
         self.buf = bytearray()
@@ -109,36 +88,8 @@ class Meter:
 
     def frames(self, seconds):
         deadline = time.time() + seconds
-        while time.time() < deadline:
-            try:
-                chunk = os.read(self.fd, 4096)
-            except BlockingIOError:
-                time.sleep(0.02)
-                continue
-            except OSError as exc:
-                print("  read error: %s" % exc, flush=True)
-                return
-            if not chunk:
-                time.sleep(0.02)
-                continue
-            self.buf.extend(chunk)
-            while True:
-                idx = self.buf.find(proto.SYNC)
-                if idx < 0:
-                    self.buf.clear()
-                    break
-                if idx:
-                    del self.buf[:idx]
-                if len(self.buf) < 4:
-                    break
-                length = struct.unpack_from(">H", self.buf, 2)[0]
-                end = 4 + length
-                if len(self.buf) < end:
-                    break
-                frame = bytes(self.buf[:end])
-                del self.buf[:end]
-                if proto.checksum_ok(frame):
-                    yield proto.frame_body(frame)
+        for frame in read_frames(self.fd, deadline):
+            yield proto.frame_body(frame)
 
     def step(self, label, payload, wait=8.0):
         print("--- %s : %s" % (label, payload.hex(" ")), flush=True)
