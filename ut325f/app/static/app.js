@@ -301,8 +301,8 @@ function applyLink(link) {
         + ' - unplug the meter and plug it in again, or switch the transport.';
     } else if (link.transport === 'usb') {
       $('stale-text').textContent = 'The meter shows readings, but nothing comes '
-        + 'through the USB cable. The CH340 in the meter sometimes stops '
-        + 'passing data - unplug the USB cable and plug it in again, that '
+        + 'through the USB cable. The CH340 in the meter stops passing data '
+        + 'after a while - unplug the USB cable and plug it in again, that '
         + 'always fixes it. The reset below is the other way out.';
     } else {
       $('stale-text').textContent = 'The meter is not sending frames over '

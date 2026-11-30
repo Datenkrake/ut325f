@@ -120,6 +120,36 @@ def test_the_rate_counts_only_the_measurement_frames():
     assert 0.5 < rate < 2.0
 
 
+def test_a_burst_gets_the_times_the_meter_made_the_samples():
+    """A burst of frames must not land on one point of the graph.
+
+    The meter measures every interval seconds and sends the frames in
+    packets.  The frames of a burst were therefore produced one interval
+    apart, ending with the frame that arrived now.
+    """
+    from ut325f import protocol as proto
+    from ut325f.link.base import Link
+
+    link = Link()
+    link.interval = 1.0
+    measurement = proto.build_frame(bytes([proto.RESP_MEASUREMENT]) + bytes(49))
+
+    # Three frames that arrive together.
+    link.push_frames([measurement, measurement, measurement])
+
+    stamps = [stamp for stamp, _raw in link._recent(3)]
+    assert len(stamps) == 3
+    # One interval apart.
+    assert stamps[1] - stamps[0] == pytest_approx(1.0)
+    assert stamps[2] - stamps[1] == pytest_approx(1.0)
+
+
+def pytest_approx(value):
+    import pytest
+
+    return pytest.approx(value, abs=0.01)
+
+
 def test_a_stale_link_is_not_reopened():
     """A quiet port is not a broken port - reopening it does not help."""
     from ut325f.link.serial_link import SerialLink

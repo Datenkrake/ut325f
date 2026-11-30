@@ -24,6 +24,41 @@ extracted with innoextract) plus live captures from the hardware.
 | stop bits | 1 |
 | flow control | none |
 
+### The frames come in bursts (2026-11-30)
+
+The meter measures on its own and sends a frame per sampling interval, but
+the frames do **not** arrive one per interval: they pile up in the buffer
+of the USB link and come out in packets.  Measured on the wire:
+
+```
+1796066923.290  343 bytes      (six frames)
+1796066925.110  260 bytes      (four frames)
+1796066925.473   36 bytes      (one frame)
+1796066925.839   82 bytes      (one frame)
+1796066926.568  111 bytes      (two frames)
+```
+
+The average is right - 1.13 frames per second with an interval of 1 s -
+but the gaps between the packets are not even.  A reader that takes the
+time of the *arrival* puts a whole burst on one point of the graph, so the
+frames of a burst have to be given the times the meter made them: one
+interval apart, ending with the frame that arrived now.
+
+### The CH340 stops passing data (2026-11-30)
+
+The CH340 in the meter stops passing data after a while.  The meter shows
+its readings, the node `/dev/ttyUSB0` is there and the port opens - but
+**not a single byte comes through**, in either direction.  Sending a
+command does not help either.
+
+Unplugging the USB cable and plugging it in again fixes it every time, and
+the meter streams again right away.
+
+This is why the app does not tear the port down and open it again when the
+link goes quiet: the port is not broken, the CH340 has stopped, and
+reopening it only puts the USB link under more strain.  The app tells the
+user to unplug the cable instead.
+
 ## Frame format (56 bytes, once per second, unsolicited)
 
 The meter pushes measurement frames on its own; nothing has to be sent.

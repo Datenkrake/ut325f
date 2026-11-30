@@ -136,7 +136,12 @@ class SerialLink(Link):
             written += os.write(self._fd, frame[written:])
 
     def _read_loop(self):
-        """Read the port until the link is closed."""
+        """Read the port until the link is closed.
+
+        The meter sends its frames in packets, so one read often holds
+        several of them.  They are pushed as a burst, so the app can give
+        them the times the meter made them.
+        """
         buffer = self._buffer
         while not self._stop.is_set():
             try:
@@ -151,5 +156,6 @@ class SerialLink(Link):
             if not chunk:
                 time.sleep(0.02)
                 continue
-            for frame in buffer.feed(chunk):
-                self.push_frame(frame)
+            frames = list(buffer.feed(chunk))
+            if frames:
+                self.push_frames(frames)

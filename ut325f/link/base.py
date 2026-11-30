@@ -209,6 +209,8 @@ class Link:
         self._frame_count = 0
         self._frame_times = deque(maxlen=200)
         self._measure_times = deque(maxlen=200)
+        self._raw_frames = deque(maxlen=200)
+        self._produced_times = deque(maxlen=200)
         self._supervisor = None
         self._closed = True
         self._backoff_index = 0
@@ -269,8 +271,15 @@ class Link:
         return (len(recent) - 1) / span
 
     def stale_after(self):
-        """How long the link may be silent before it counts as stale."""
-        return max(5.0, 3.0 * (self.interval or 1.0))
+        """How long the link may be silent before it counts as stale.
+
+        The meter sends its frames in bursts - they pile up in the buffer of
+        the USB link and arrive together, sometimes with a long pause in
+        between.  The threshold is therefore generous: a link that was
+        talking a moment ago is not stale because it is quiet for a few
+        seconds.
+        """
+        return max(15.0, 10.0 * (self.interval or 1.0))
 
     def set_state(self, state, error=None):
         """Change the state and notify the listener."""
@@ -399,8 +408,9 @@ class Link:
     async def frames(self):
         """Yield the frames the meter sends, one by one.
 
-        Every frame comes with the time it arrived, so the consumer can
-        place it correctly even when the meter sends a burst.
+        Every frame comes with the time the meter produced it, so the
+        consumer can place it correctly even when the frames arrive in a
+        burst.
         """
         while True:
             item = await self._queue.get()
@@ -408,17 +418,19 @@ class Link:
                 return
             yield item
 
-    def push_frame(self, raw):
+    def push_frame(self, raw, produced_at=None):
         """Hand a received frame to the consumer (called from a worker thread).
 
-        The time of the arrival goes with the frame: the meter sends its
-        frames in bursts, and the time of the processing would put the whole
-        burst on the same point of the graph.
+        ``produced_at`` is the time the meter made the measurement.  It is
+        given when the frames arrive in a burst: the meter sends its frames
+        in packets, and all of them would otherwise land on the same point
+        of the graph.
         """
         now = time.time()
         self._last_frame_at = now
         self._frame_count += 1
         self._frame_times.append(now)
+        self._raw_frames.append(raw)
         if raw and raw[4:5] == bytes([protocol.RESP_MEASUREMENT]):
             # A measurement frame - the stream of readings.
             self._measure_times.append(now)
@@ -428,11 +440,35 @@ class Link:
                 self._on_frame(raw)
             except Exception:
                 pass
+        stamp = now if produced_at is None else produced_at
+        self._produced_times.append(stamp)
         if self._loop is not None:
             try:
-                self._loop.call_soon_threadsafe(self._queue.put_nowait, (raw, now))
+                self._loop.call_soon_threadsafe(self._queue.put_nowait, (raw, stamp))
             except RuntimeError:  # the loop is gone
                 pass
+
+    def push_frames(self, frames, interval=None):
+        """Hand a burst of frames to the consumer.
+
+        The meter measures every ``interval`` seconds and sends the frames
+        in packets.  The frames of a burst were therefore produced one
+        interval apart, ending with the frame that arrived now - so they
+        get the times they would have had if they had come one by one.
+        """
+        if not frames:
+            return
+        if interval is None:
+            interval = self.interval or 1.0
+        now = time.time()
+        count = len(frames)
+        for index, raw in enumerate(frames):
+            produced = now - (count - 1 - index) * interval
+            self.push_frame(raw, produced)
+
+    def _recent(self, count):
+        """The last frames with the times the meter made them."""
+        return list(zip(self._produced_times, self._raw_frames, strict=False))[-count:]
 
     # -- to be implemented by the transports ----------------------------
 
