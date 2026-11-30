@@ -359,6 +359,11 @@ class BleLink(Link):
         self._session = BleSession(self.address)
         self._session.start()
 
+    @property
+    def session(self):
+        """The BlueZ session behind the link."""
+        return self._session
+
     def close_sync(self):
         """Close the link without asyncio."""
         if self._session is not None:

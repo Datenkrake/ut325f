@@ -29,7 +29,7 @@ def main():
     seconds = float(sys.argv[1]) if len(sys.argv) > 1 else 15.0
     link = BleLink()
     link.open_sync()
-    for entry in link.subscribed:
+    for entry in link.session.subscribed:
         print("subscribed %s (handle 0x%04x)" % (entry["uuid"], entry["handle"]),
               flush=True)
     print("listening for %.0f s ..." % seconds, flush=True)

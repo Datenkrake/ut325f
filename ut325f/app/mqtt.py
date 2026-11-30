@@ -101,8 +101,11 @@ class Publisher:
         """Publish the offline status and disconnect."""
         try:
             self.status("offline")
-            self.client.loop_stop()
+            # The disconnect has to come first: paho's network thread only
+            # leaves its loop when the disconnect is queued, and loop_stop()
+            # waits for that thread.
             self.client.disconnect()
+            self.client.loop_stop()
         except Exception:
             pass
         self.connected = False

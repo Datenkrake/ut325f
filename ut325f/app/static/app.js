@@ -590,7 +590,11 @@ function wireUp() {
   });
   $('btn-mqtt-test').addEventListener('click', async () => {
     try {
-      const result = await post('/api/mqtt/test', {});
+      const result = await post('/api/mqtt/test', {
+        host: $('mqtt-host').value,
+        port: Number($('mqtt-port').value),
+        prefix: $('mqtt-prefix').value,
+      });
       clearError();
       showError(result.detail);
     } catch (err) { /* the banner shows it */ }

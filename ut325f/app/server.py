@@ -139,6 +139,13 @@ class Runtime:
             min_publish=self.config.get("mqtt", "min_publish", 10))
         self.mqtt.start()
 
+    def _restart_mqtt(self):
+        """Apply a changed MQTT configuration without a restart."""
+        if self.mqtt is not None:
+            self.mqtt.stop()
+            self.mqtt = None
+        self._setup_mqtt()
+
     # -- the log --------------------------------------------------------
 
     def _log(self, level, message, **fields):
@@ -471,15 +478,28 @@ def create_app(config=None, runtime=None):
             for option, value in values.items():
                 runtime.config.set(section, option, value)
                 applied["%s.%s" % (section, option)] = value
+        if "mqtt" in body:
+            # The publisher is restarted, so the change takes effect at once.
+            runtime._restart_mqtt()
         await runtime.broadcast("config", runtime.config.summary())
+        await runtime.broadcast("mqtt", runtime.snapshot()["mqtt"])
         return {"ok": True, "detail": "saved %d value(s)" % len(applied),
                 "data": applied}
 
     # -- MQTT ----------------------------------------------------------
 
     @app.post("/api/mqtt/test")
-    async def api_mqtt_test():
-        mqtt_config = runtime.config.section("mqtt")
+    async def api_mqtt_test(body: dict = None):
+        """Check the broker without changing anything.
+
+        The host, the port and the credentials of the request override the
+        configured ones, so a broker can be tried before it is saved.
+        """
+        body = body or {}
+        mqtt_config = dict(runtime.config.section("mqtt"))
+        for key in ("host", "port", "username", "password", "prefix"):
+            if body.get(key) is not None:
+                mqtt_config[key] = body[key]
         publisher = mqtt_module.Publisher(
             host=mqtt_config.get("host", "localhost"),
             port=mqtt_config.get("port", 1883),

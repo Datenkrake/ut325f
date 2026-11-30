@@ -128,6 +128,49 @@ Note that a **factory reset (`0x3b`) turns the meter's Bluetooth off**, so
 `0x43 00 04 00 00 01 00 00 00 00 00 00 00 00 00 00` has to be sent
 afterwards to get BLE back.
 
+### The settings answer of the hardware (2026-11-30)
+
+The answer of `0x35` on a meter with the default settings, byte by byte:
+
+```
+06 01 00 00 01 00 00 00 00 01 00 00 00 00 05 01 01
+```
+
+The first byte is the response type, so the settings themselves are
+`01 00 00 01 00 00 00 00 01 00 00 00 00 05 01 01`.  Read with the table
+above:
+
+| offset | value | meaning |
+|---|---|---|
+| 1 | `01` | **not zero** - the table calls it unused, but the meter sets it |
+| 2 | `00` | HOLD off |
+| 3 | `00` | the meter's Bluetooth off |
+| 4 | `01` | the auto power off on |
+| 5..8 | `00 00 00 00` | unused |
+| 9 | `01` | the storage interval is 1 s |
+| 10 | `00` | the measure mode "max" |
+| 11 | `00` | the unit is °C |
+| 12 | `00` | the difference mode "normal" |
+| 13 | `00` | the mains frequency 50 Hz |
+| 14..16 | `05 01 01` | **not zero** - the table calls them unused |
+
+Two of the "unused" fields are not zero.  Offset 1 and the three bytes at
+14..16 are therefore *not* unused - their meaning is still unknown.  The
+interval is confirmed at offset 9: it reads back as 1 while the meter was
+set to one second.
+
+### The interval of the value block
+
+The `0x43` example in this document writes the interval as a uint32 at
+`block[5..9]`, but the byte example puts the value 1 at `block[8]`.  Both
+cannot be true at the same time, and the hardware has to decide.  The
+spike `tools/spike_settings_map.py` writes a distinctive value into one
+block byte at a time and reports which byte of the `0x35` answer changes -
+that byte is the one the written byte belongs to.  Until the spike has run
+against the hardware, the interval is written as a uint32 at `block[5:9]`
+(the interpretation of the byte example) and **read back after every
+write**, so a mismatch is reported instead of silently ignored.
+
 ## Stored records
 
 The meter keeps record groups in its internal memory and the Windows app
