@@ -268,14 +268,11 @@ class Runtime:
             return {"transport": self.transport, "state": LinkState.DISCONNECTED.value,
                     "age_s": None, "rate_hz": None, "error": None}
         age = self.link.age()
-        rate = None
-        if age is not None and age > 0:
-            rate = 1.0 / age if age < 5 else None
         return {
             "transport": self.link.transport,
             "state": self.link.state.value,
             "age_s": round(age, 2) if age is not None else None,
-            "rate_hz": rate,
+            "rate_hz": self.link.rate(),
             "error": self.link.error,
         }
 

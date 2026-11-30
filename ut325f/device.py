@@ -87,8 +87,8 @@ class Device:
     async def _pump_frames(self):
         """Read the frames of the link and hand them to whoever wants them."""
         try:
-            async for raw in self.link.frames():
-                self._dispatch(Frame(raw))
+            async for raw, received_at in self.link.frames():
+                self._dispatch(Frame(raw, received_at))
         except asyncio.CancelledError:
             raise
         except LinkError as exc:

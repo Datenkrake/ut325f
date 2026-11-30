@@ -20,8 +20,8 @@ async def collect_async(link, count, timeout=10.0):
     """The first ``count`` samples of an open link."""
     samples = []
     deadline = time.time() + timeout
-    async for frame in link.frames():
-        samples.append(proto.decode_measurement(proto.frame_body(frame)))
+    async for raw, _received_at in link.frames():
+        samples.append(proto.decode_measurement(proto.frame_body(raw)))
         if len(samples) >= count or time.time() > deadline:
             break
     return samples
@@ -115,8 +115,8 @@ def test_the_simulator_produces_frames():
         await link.open()
         try:
             frames = []
-            async for frame in link.frames():
-                frames.append(frame)
+            async for raw, received_at in link.frames():
+                frames.append((raw, received_at))
                 if len(frames) >= 3:
                     break
             return frames
@@ -125,9 +125,11 @@ def test_the_simulator_produces_frames():
 
     frames = asyncio.run(run())
     assert len(frames) == 3
-    for frame in frames:
-        assert proto.checksum_ok(frame)
-        assert proto.frame_body(frame)[0] == proto.RESP_MEASUREMENT
+    for raw, received_at in frames:
+        assert proto.checksum_ok(raw)
+        # Every frame carries the time it arrived.
+        assert received_at > 0
+        assert proto.frame_body(raw)[0] == proto.RESP_MEASUREMENT
 
 
 def test_the_simulator_and_the_pty_meter_agree():

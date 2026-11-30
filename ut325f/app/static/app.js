@@ -272,7 +272,10 @@ function applyLink(link) {
   } else {
     $('link-age').textContent = 'last frame ' + link.age_s.toFixed(1) + ' s ago';
   }
-  $('link-rate').textContent = link.rate_hz ? link.rate_hz.toFixed(2) + ' Hz' : '';
+  // The rate is measured over the last seconds - it says how often the
+  // meter sends, not how long the last silence was.
+  $('link-rate').textContent = link.rate_hz
+    ? link.rate_hz.toFixed(2) + ' Hz' : '';
 
   const ble = link.transport === 'ble';
   const warning = $('control-warning');
@@ -287,16 +290,25 @@ function applyLink(link) {
     + '#tabs [data-page="records"] .btn')
     .forEach((btn) => { btn.disabled = ble; });
 
-  // A stale link needs an explanation: the meter is quiet, and the reset
-  // to the known state is what brings it back.
+  // A stale link needs an explanation: the meter is quiet, and there are
+  // two known reasons for it.
   const stale = link.state === 'stale' || link.state === 'error';
   const hint = $('stale-hint');
   if (stale) {
-    $('stale-text').textContent = link.state === 'error'
-      ? ('The link failed: ' + (link.error || 'unknown reason')
-         + ' - switch the transport to reconnect.')
-      : 'The meter is not sending frames. It may be in a state where it shows '
-        + 'the clock instead of the readings - the reset brings it back.';
+    if (link.state === 'error') {
+      $('stale-text').textContent = 'The link failed: '
+        + (link.error || 'unknown reason')
+        + ' - unplug the meter and plug it in again, or switch the transport.';
+    } else if (link.transport === 'usb') {
+      $('stale-text').textContent = 'The meter shows readings, but nothing comes '
+        + 'through the USB cable. The CH340 in the meter sometimes stops '
+        + 'passing data - unplug the USB cable and plug it in again, that '
+        + 'always fixes it. The reset below is the other way out.';
+    } else {
+      $('stale-text').textContent = 'The meter is not sending frames over '
+        + 'Bluetooth. It may be out of range or asleep - the reset below is '
+        + 'the way out.';
+    }
     hint.classList.remove('hidden');
   } else {
     hint.classList.add('hidden');

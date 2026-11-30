@@ -32,6 +32,7 @@ import asyncio
 import enum
 import struct
 import time
+from collections import deque
 
 from .. import protocol
 
@@ -70,7 +71,8 @@ class Frame:
     """One framed message.
 
     ``raw`` is the frame as it came off the wire, ``body`` the payload
-    without the checksum (the first byte is the response type).
+    without the checksum (the first byte is the response type) and
+    ``received_at`` the time the frame arrived.
     """
 
     __slots__ = ("raw", "body", "received_at")
@@ -205,6 +207,7 @@ class Link:
         self._on_state = on_state
         self._last_frame_at = None
         self._frame_count = 0
+        self._frame_times = deque(maxlen=200)
         self._supervisor = None
         self._closed = True
         self._backoff_index = 0
@@ -238,6 +241,21 @@ class Link:
         if self._last_frame_at is None:
             return None
         return time.time() - self._last_frame_at
+
+    def rate(self, window=10.0):
+        """The frame rate over the last seconds, or ``None`` if unknown.
+
+        The rate is counted from the frames that arrived, not from the age
+        of the last one: a link that is quiet right now still has a rate.
+        """
+        now = time.time()
+        recent = [stamp for stamp in self._frame_times if now - stamp <= window]
+        if len(recent) < 2:
+            return None
+        span = recent[-1] - recent[0]
+        if span <= 0:
+            return None
+        return (len(recent) - 1) / span
 
     def stale_after(self):
         """How long the link may be silent before it counts as stale."""
@@ -368,17 +386,28 @@ class Link:
         await self._write(frame)
 
     async def frames(self):
-        """Yield the frames the meter sends, one by one."""
+        """Yield the frames the meter sends, one by one.
+
+        Every frame comes with the time it arrived, so the consumer can
+        place it correctly even when the meter sends a burst.
+        """
         while True:
-            frame = await self._queue.get()
-            if frame is None:
+            item = await self._queue.get()
+            if item is None:
                 return
-            yield frame
+            yield item
 
     def push_frame(self, raw):
-        """Hand a received frame to the consumer (called from a worker thread)."""
-        self._last_frame_at = time.time()
+        """Hand a received frame to the consumer (called from a worker thread).
+
+        The time of the arrival goes with the frame: the meter sends its
+        frames in bursts, and the time of the processing would put the whole
+        burst on the same point of the graph.
+        """
+        now = time.time()
+        self._last_frame_at = now
         self._frame_count += 1
+        self._frame_times.append(now)
         self._frame_arrived()
         if self._on_frame is not None:
             try:
@@ -387,7 +416,7 @@ class Link:
                 pass
         if self._loop is not None:
             try:
-                self._loop.call_soon_threadsafe(self._queue.put_nowait, raw)
+                self._loop.call_soon_threadsafe(self._queue.put_nowait, (raw, now))
             except RuntimeError:  # the loop is gone
                 pass
 
