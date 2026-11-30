@@ -85,6 +85,10 @@ class SerialLink(Link):
     """The USB transport."""
 
     transport = "usb"
+    # A quiet port is not a broken port: the meter may be in a state where
+    # it does not push frames (the clock badge, for example).  Reopening
+    # the port does not help there and it puts the USB link under strain.
+    reopen_on_stale = False
 
     def __init__(self, port=DEFAULT_PORT, baud=BAUD, on_frame=None, on_state=None):
         super().__init__(on_frame=on_frame, on_state=on_state)

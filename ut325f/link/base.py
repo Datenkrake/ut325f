@@ -190,6 +190,12 @@ class Link:
     #: The name of the transport ("usb", "ble" or "simulator").
     transport = "?"
 
+    #: Whether a stale link is reopened.  A serial port that is open but
+    #: quiet is not broken - reopening it only puts the USB link under
+    #: strain, so the serial transport does not do it.  A Bluetooth link
+    #: does: the meter may have walked out of range.
+    reopen_on_stale = True
+
     def __init__(self, on_frame=None, on_state=None):
         self._loop = None
         self._queue = asyncio.Queue()
@@ -269,6 +275,10 @@ class Link:
     async def _open_once(self, state):
         """One attempt to open the transport."""
         self.set_state(state)
+        # The clock of the frames starts with the new transport: without this
+        # the link would be stale right after the reconnect, because the age
+        # of the last frame of the *old* transport is still counted.
+        self._last_frame_at = None
         try:
             await self._open()
         except Exception as exc:
@@ -308,10 +318,18 @@ class Link:
         """One step of the state machine."""
         age = self.age()
         if self._state is LinkState.CONNECTED:
-            if age is not None and age > self.stale_after():
+            if age is None or age > self.stale_after():
+                # No frame since the link was opened, or none for a while:
+                # the meter is quiet.  That is not a broken transport, so the
+                # port is not torn down - the reset to the known state is
+                # what brings a quiet meter back.
                 self.set_state(LinkState.STALE)
             return
         if self._state is LinkState.STALE:
+            if not self.reopen_on_stale:
+                # The transport is fine, the meter is quiet.  Wait for the
+                # user (or the device layer) to do something about it.
+                return
             if age is None or age > self.stale_after() + 10.0:
                 await self._reconnect()
             return

@@ -190,58 +190,68 @@ class Device:
 
     # -- the commands ---------------------------------------------------
 
-    async def device_info(self):
+    async def device_info(self, timeout=None):
         """The name and the firmware of the meter."""
         frame = await self.request(bytes([protocol.CMD_DEVICE_INFO]),
-                                   protocol.RESP_DEVICE_INFO)
+                                   protocol.RESP_DEVICE_INFO, timeout=timeout)
         name, major, minor = protocol.decode_device_info(frame.body)
         self._info = {"name": name, "firmware_major": major, "firmware_minor": minor}
         return self._info
 
-    async def read_settings(self):
+    async def read_settings(self, timeout=None):
         """Read the settings of the meter (0x35)."""
         frame = await self.request(bytes([protocol.CMD_READ_SETTING]),
-                                   protocol.RESP_SETTING)
+                                   protocol.RESP_SETTING, timeout=timeout)
         self._settings = settings_module.Settings.decode(frame.body)
         self._unit = settings_module.unit_name(self._settings.unit)
         return self._settings
 
-    async def write_setting(self, field, value):
+
+    async def write_setting(self, field, value, timeout=None):
         """Write one setting and read it back.
 
         The read back is what makes the write trustworthy: the layout of the
         value block is only partly confirmed, and a write to the wrong offset
         would leave the meter in a strange state.
+
+        The write goes out even when the current settings are unknown - the
+        value block only carries the field that is written, so the settings
+        do not have to be read first.  That matters on a meter that does not
+        answer: the write is the only way to change anything.
         """
         current = self._settings
         if current is None:
-            current = await self.read_settings()
+            try:
+                current = await self.read_settings(timeout=timeout)
+            except DeviceError:
+                current = settings_module.Settings()
         payload = current.payload_for(field, value)
         await self.send(payload)
         await asyncio.sleep(0.2)
-        updated = await self.read_settings()
+        updated = await self.read_settings(timeout=timeout)
         if updated.get(field) != value:
             raise DeviceError(
                 "the meter did not take the new %s (wanted %r, it still has %r)"
                 % (field, value, updated.get(field)))
         return updated
 
-    async def set_interval(self, seconds):
+    async def set_interval(self, seconds, timeout=None):
         """Set the storage/sampling interval in seconds."""
-        return await self.write_setting("interval", int(seconds))
+        return await self.write_setting("interval", int(seconds), timeout=timeout)
 
-    async def set_unit(self, unit):
+    async def set_unit(self, unit, timeout=None):
         """Set the temperature unit ("C", "F" or "K")."""
         code = settings_module.unit_code(unit)
-        return await self.write_setting("unit", code)
+        return await self.write_setting("unit", code, timeout=timeout)
 
-    async def set_hold(self, on):
+    async def set_hold(self, on, timeout=None):
         """Turn HOLD on or off."""
-        return await self.write_setting("hold", 1 if on else 0)
+        return await self.write_setting("hold", 1 if on else 0, timeout=timeout)
 
-    async def set_bluetooth(self, on):
+    async def set_bluetooth(self, on, timeout=None):
         """Turn the meter's Bluetooth on or off."""
-        return await self.write_setting("bluetooth", 1 if on else 0)
+        return await self.write_setting("bluetooth", 1 if on else 0,
+                                         timeout=timeout)
 
     async def set_clock(self, when=None):
         """Set the clock of the meter."""

@@ -606,12 +606,21 @@ def create_app(config=None, runtime=None):
         if runtime.transport == "ble":
             return {"ok": False, "detail": "the control is only available over USB"}
         runtime._log("warning", "the meter is reset to the known state")
+        result = None
         try:
             result = await recovery.reset_to_known_state(runtime.device)
         except Exception as exc:
             runtime._log("error", "the reset to the known state failed: %s" % exc)
-            return {"ok": False, "detail": str(exc)}
-        runtime._state["settings"] = result.final.to_dict()
+            # The reset was sent even when the meter does not answer - that
+            # is the point of it.  The steps that failed are reported, so
+            # the user can see what happened.
+            detail = str(exc)
+            if result is not None and result.errors:
+                detail = "%s (%s)" % (detail, "; ".join(result.errors))
+            return {"ok": False, "detail": detail,
+                    "data": result.to_dict() if result is not None else None}
+        if result.final is not None:
+            runtime._state["settings"] = result.final.to_dict()
         await runtime.broadcast("device", runtime.device_state())
         return {"ok": True, "detail": "the meter is in the known state",
                 "data": result.to_dict()}

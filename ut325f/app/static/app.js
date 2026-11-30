@@ -286,6 +286,21 @@ function applyLink(link) {
   $$('#tabs [data-page="settings"] .btn, #tabs [data-page="recording"] .btn, '
     + '#tabs [data-page="records"] .btn')
     .forEach((btn) => { btn.disabled = ble; });
+
+  // A stale link needs an explanation: the meter is quiet, and the reset
+  // to the known state is what brings it back.
+  const stale = link.state === 'stale' || link.state === 'error';
+  const hint = $('stale-hint');
+  if (stale) {
+    $('stale-text').textContent = link.state === 'error'
+      ? ('The link failed: ' + (link.error || 'unknown reason')
+         + ' - switch the transport to reconnect.')
+      : 'The meter is not sending frames. It may be in a state where it shows '
+        + 'the clock instead of the readings - the reset brings it back.';
+    hint.classList.remove('hidden');
+  } else {
+    hint.classList.add('hidden');
+  }
 }
 
 function applyDevice(device) {
@@ -485,48 +500,11 @@ function wireUp() {
   });
 
   // -- the known state
-  $('btn-known-state').addEventListener('click', async () => {
-    let snapshot;
-    try {
-      snapshot = await api('/api/state');
-    } catch (err) {
-      return;
-    }
-    const before = (snapshot.device && snapshot.device.settings) || {};
-    const rows = [
-      ['HOLD', 'off'],
-      ['Measure mode', 'normal'],
-      ['Difference mode', 'normal'],
-      ['Temperature unit', 'C'],
-      ['Mains frequency', '50 Hz'],
-      ['Sampling interval', '1 s'],
-      ["The meter's Bluetooth", 'on'],
-    ];
-    const table = $('known-state-table');
-    table.innerHTML = '';
-    rows.forEach(([name, target]) => {
-      const tr = document.createElement('tr');
-      const th = document.createElement('th');
-      th.textContent = name;
-      const td = document.createElement('td');
-      const current = before[name.toLowerCase().replace(/[' ]/g, '_')];
-      td.textContent = (current === undefined || current === null)
-        ? '→ ' + target
-        : (String(current) === String(target) ? 'already ' + target : String(current) + ' → ' + target);
-      tr.appendChild(th);
-      tr.appendChild(td);
-      table.appendChild(tr);
-    });
-    $('dlg-known-state').showModal();
-  });
+  $('btn-known-state').addEventListener('click', showKnownStateDialog);
+  $('btn-stale-reset').addEventListener('click', showKnownStateDialog);
   $('btn-known-state-confirm').addEventListener('click', async (event) => {
     event.preventDefault();
-    try {
-      const result = await post('/api/device/known-state', { confirm: true });
-      clearError();
-      showDiff(result.data);
-      await refreshSnapshot();
-    } catch (err) { /* the banner shows it */ }
+    await runKnownState();
   });
 
   // -- the recording
@@ -629,6 +607,65 @@ function showDiff(data) {
     table.appendChild(tr);
   });
   $('dlg-diff').showModal();
+}
+
+/* The reset to the known state: the way out of a meter that shows the
+ * clock instead of the readings. */
+async function showKnownStateDialog() {
+  let snapshot;
+  try {
+    snapshot = await api('/api/state');
+  } catch (err) {
+    return;
+  }
+  const before = (snapshot.device && snapshot.device.settings) || {};
+  const rows = [
+    ['HOLD', 'off'],
+    ['Measure mode', 'normal'],
+    ['Difference mode', 'normal'],
+    ['Temperature unit', 'C'],
+    ['Mains frequency', '50 Hz'],
+    ['Sampling interval', '1 s'],
+    ["The meter's Bluetooth", 'on'],
+  ];
+  const table = $('known-state-table');
+  table.innerHTML = '';
+  rows.forEach(([name, target]) => {
+    const tr = document.createElement('tr');
+    const th = document.createElement('th');
+    th.textContent = name;
+    const td = document.createElement('td');
+    const current = before[name.toLowerCase().replace(/[' ]/g, '_')];
+    td.textContent = (current === undefined || current === null)
+      ? '→ ' + target
+      : (String(current) === String(target)
+        ? 'already ' + target
+        : String(current) + ' → ' + target);
+    tr.appendChild(th);
+    tr.appendChild(td);
+    table.appendChild(tr);
+  });
+  $('dlg-known-state').showModal();
+}
+
+async function runKnownState() {
+  const button = $('btn-known-state-confirm');
+  button.disabled = true;
+  button.textContent = 'Resetting ...';
+  try {
+    const result = await post('/api/device/known-state', { confirm: true });
+    clearError();
+    $('dlg-known-state').close();
+    showDiff(result.data);
+    await refreshSnapshot();
+  } catch (err) {
+    // The reset goes out even when the meter does not answer - the server
+    // says what happened in the detail.
+    showError((err.body && err.body.detail) || err.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Reset';
+  }
 }
 
 async function refreshLogs() {

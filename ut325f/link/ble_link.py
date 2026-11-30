@@ -14,18 +14,40 @@ see the "BLE limits" section of the plan.
 
 import asyncio
 import queue
+import sys
 import threading
 import time
 
 from .base import FrameBuffer, Link, LinkError
 
-#: The meter has no address of its own that is worth hard coding - every
-#: unit has its own.  The meter is found by its name instead, and the
-#: address is only a fallback for the case that the name is not readable.
+#: The meter's Bluetooth address is looked up by the name of the meter, so
+#: no address of a particular unit is hard coded.
 DEFAULT_ADDRESS = ""
 DEVICE_NAME_PREFIX = "UT325F"
 SERVICE_UUID = "ff12"
 NOTIFY_UUID = "ff02"
+
+#: ``dbus`` and ``gi`` are Debian packages, so they live in the system
+#: dist-packages - which a virtual environment does not see.
+SYSTEM_DIST_PACKAGES = "/usr/lib/python3/dist-packages"
+
+
+def _import_dbus():
+    """Import ``dbus``, reaching into the system dist-packages if needed."""
+    try:
+        import dbus
+        return dbus
+    except ImportError:
+        if SYSTEM_DIST_PACKAGES not in sys.path:
+            sys.path.append(SYSTEM_DIST_PACKAGES)
+        try:
+            import dbus
+        except ImportError as exc:
+            raise LinkError(
+                "the Bluetooth link needs the 'python3-dbus' and 'python3-gi' "
+                "packages of the system (they are in %s): %s"
+                % (SYSTEM_DIST_PACKAGES, exc)) from exc
+        return dbus
 
 
 class DeviceUnknown(LinkError):
@@ -114,7 +136,7 @@ class BleSession:
             pass
 
     def _setup(self):
-        import dbus
+        dbus = _import_dbus()
         from dbus.mainloop.glib import DBusGMainLoop
 
         DBusGMainLoop(set_as_default=True)
@@ -177,7 +199,7 @@ class BleSession:
 
     def _describe_characteristic(self, bus, path):
         """The UUID and the handle of a characteristic."""
-        import dbus
+        dbus = _import_dbus()
 
         try:
             props = dbus.Interface(bus.get_object("org.bluez", path),
@@ -198,7 +220,7 @@ class BleSession:
             return False
 
     def _drop_link(self, bus, device, props, device_path):
-        import dbus
+        dbus = _import_dbus()
 
         try:
             connected = bool(props.Get("org.bluez.Device1", "Connected"))
@@ -214,7 +236,7 @@ class BleSession:
         self._remove_device(bus, device_path)
 
     def _remove_device(self, bus, device_path):
-        import dbus
+        dbus = _import_dbus()
 
         adapter_path = device_path.split("/dev_")[0]
         try:

@@ -40,6 +40,12 @@ body {
   border-bottom-color: #6d2b32;
 }
 
+.banner.warn {
+  background: #3a3320;
+  color: #f0dca8;
+  border-bottom-color: #6b5c2c;
+}
+
 .hidden { display: none !important; }
 
 .grow { flex: 1; }

@@ -41,6 +41,9 @@ class KnownState:
         self.final = None
         self.info = None
         self.steps = []
+        #: The steps that failed.  A failed read is not fatal - the writes
+        #: go out anyway.
+        self.errors = []
 
     def to_dict(self):
         return {
@@ -49,51 +52,91 @@ class KnownState:
             "final": self.final.to_dict() if self.final else None,
             "info": self.info,
             "steps": list(self.steps),
+            "errors": list(self.errors),
         }
 
 
 async def reset_to_known_state(device, interval=1, bluetooth=True, record=True,
-                               clock=None):
+                               clock=None, timeout=2.0):
     """Reset the meter to the known state and return what happened.
 
-    The settings are read before and after the reset, so the caller can show
-    what the reset actually changed.
+    The sequence has to work on a meter that does not answer any more - that
+    is the whole point of it.  So the **writes come first** and the reads
+    are only there to show what changed: a read that times out is reported
+    but does not stop the sequence.  The writes (the reset, the interval,
+    the Bluetooth and the recording) need no answer from the meter, so they
+    go out even when the meter is silent.
+
+    ``timeout`` is how long a read waits.  It is short on purpose: the reset
+    is meant for a meter that does not answer, so waiting five seconds for
+    every read would make the button feel broken.
     """
     result = KnownState()
 
-    async def step(name, action):
+    async def write(name, action):
+        """A step that needs no answer from the meter."""
         result.steps.append(name)
-        await action()
+        try:
+            await action()
+        except Exception as exc:
+            result.errors.append("%s: %s" % (name, exc))
 
-    await step("device info", device.device_info)
-    result.info = device._info
+    async def read(name, action):
+        """A step that reads from the meter - it may fail."""
+        result.steps.append(name)
+        try:
+            return await action()
+        except Exception as exc:
+            result.errors.append("%s: %s" % (name, exc))
+            return None
 
-    await step("set the clock", lambda: device.set_clock(clock or time.localtime()))
-    await step("read the settings", device.read_settings)
-    result.before = device._settings
+    def short(action):
+        """The action with the short timeout of the reset."""
+        return action(timeout=timeout)
 
-    await step("reset the settings", device.reset_settings)
-    await asyncio.sleep(0.5)
-    await step("read the settings again", device.read_settings)
-    result.after = device._settings
+    # The reads first, but they may fail: they are only for the report.
+    result.info = await read("device info", lambda: short(device.device_info))
+    await write("set the clock",
+                lambda: device.set_clock(clock or time.localtime()))
+    result.before = await read("read the settings",
+                               lambda: short(device.read_settings))
 
-    await step("the interval = %d s" % interval,
-               lambda: device.set_interval(interval))
+    # The reset itself - this is the step that brings the meter back.
+    await write("reset the settings", device.reset_settings)
+    await asyncio.sleep(1.0)
+
+    result.after = await read("read the settings again",
+                              lambda: short(device.read_settings))
+    await write("the interval = %d s" % interval,
+                lambda: device.set_interval(interval, timeout=timeout))
     if bluetooth:
-        await step("the meter's Bluetooth on", lambda: device.set_bluetooth(True))
+        await write("the meter's Bluetooth on",
+                    lambda: device.set_bluetooth(True, timeout=timeout))
     if record:
-        await step("start the recording", device.start_recording)
+        await write("start the recording", device.start_recording)
 
-    await step("read the settings one last time", device.read_settings)
-    result.final = device._settings
+    result.final = await read("read the settings one last time",
+                               lambda: short(device.read_settings))
 
     _check(result, interval, bluetooth)
     return result
 
 
 def _check(result, interval, bluetooth):
-    """Make sure the meter really is in the known state."""
+    """Make sure the meter really is in the known state.
+
+    The meter that needed the reset usually does not answer, so the final
+    read may be missing.  Then the reset cannot be verified - but it was
+    still sent, and that is what the user asked for.
+    """
     final = result.final
+    if final is None:
+        if result.errors:
+            raise RecoveryError(
+                "the reset was sent, but the meter does not answer: %s"
+                % "; ".join(result.errors))
+        raise RecoveryError("the reset was sent, but the meter does not answer")
+
     problems = []
     if final.interval != interval:
         problems.append("the interval is %s s instead of %d s"
