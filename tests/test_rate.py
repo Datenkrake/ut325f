@@ -96,6 +96,30 @@ def test_the_frames_of_a_burst_keep_their_own_times():
     assert [f.received_at for f in frames] == [base, base + 1, base + 2]
 
 
+def test_the_rate_counts_only_the_measurement_frames():
+    """The answers to the commands are not part of the stream of readings."""
+    import time
+
+    from ut325f import protocol as proto
+    from ut325f.link.base import Link
+
+    link = Link()
+    measurement = proto.build_frame(bytes([proto.RESP_MEASUREMENT]) + bytes(49))
+    answer = proto.build_frame(bytes([proto.RESP_DEVICE_INFO]) + bytes(22))
+
+    # Three measurement frames, one per second.
+    for _ in range(3):
+        link.push_frame(measurement)
+        time.sleep(1.0)
+    # Ten answers in a row - they must not make the rate explode.
+    for _ in range(10):
+        link.push_frame(answer)
+
+    rate = link.rate()
+    assert rate is not None
+    assert 0.5 < rate < 2.0
+
+
 def test_a_stale_link_is_not_reopened():
     """A quiet port is not a broken port - reopening it does not help."""
     from ut325f.link.serial_link import SerialLink

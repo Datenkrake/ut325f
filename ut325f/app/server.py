@@ -291,8 +291,13 @@ class Runtime:
             pass
 
     def _on_state(self, state, error):
-        """Called when the link changes its state."""
+        """Called when the link changes its state.
+
+        The change goes to the browsers right away: a link that goes stale
+        has to be visible in the UI, not only in the log.
+        """
         LOG.info("the link is %s%s", state.value, " (%s)" % error if error else "")
+        self._schedule_broadcast("link", self.link_state())
 
     async def _dispatch(self):
         """The one place where a sample is handed to everyone."""
@@ -319,6 +324,19 @@ class Runtime:
                 queue.put_nowait(message)
             except asyncio.QueueFull:
                 pass
+
+    def _schedule_broadcast(self, kind, data):
+        """Send an event to the browsers from another thread.
+
+        The link calls back from its worker thread, so the message has to go
+        through the event loop of the app.
+        """
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        loop.call_soon_threadsafe(
+            lambda: asyncio.ensure_future(self.broadcast(kind, data)))
 
     def subscribe(self):
         """A queue of the SSE messages for one browser."""

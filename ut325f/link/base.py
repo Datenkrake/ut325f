@@ -208,6 +208,7 @@ class Link:
         self._last_frame_at = None
         self._frame_count = 0
         self._frame_times = deque(maxlen=200)
+        self._measure_times = deque(maxlen=200)
         self._supervisor = None
         self._closed = True
         self._backoff_index = 0
@@ -243,18 +244,28 @@ class Link:
         return time.time() - self._last_frame_at
 
     def rate(self, window=10.0):
-        """The frame rate over the last seconds, or ``None`` if unknown.
+        """The rate of the measurement frames over the last seconds.
 
-        The rate is counted from the frames that arrived, not from the age
-        of the last one: a link that is quiet right now still has a rate.
+        Only the measurement frames are counted - the answers to the
+        commands are not part of the stream of readings.  ``None`` when
+        there is nothing to count yet.
+
+        The frames of a burst arrive within a millisecond of each other, so
+        the span of the counted frames says nothing about the rate of the
+        meter.  The rate is then taken from the span of the *window*: the
+        frames were produced over that time, no matter when they arrived.
         """
         now = time.time()
-        recent = [stamp for stamp in self._frame_times if now - stamp <= window]
+        recent = [stamp for stamp in self._measure_times if now - stamp <= window]
         if len(recent) < 2:
             return None
         span = recent[-1] - recent[0]
-        if span <= 0:
-            return None
+        if span < window / 20.0:
+            # The frames arrived in a burst: they were produced over the
+            # whole window, not within the millisecond they arrived in.
+            span = min(window, max(span, now - recent[0]))
+            if span <= 0:
+                return None
         return (len(recent) - 1) / span
 
     def stale_after(self):
@@ -408,6 +419,9 @@ class Link:
         self._last_frame_at = now
         self._frame_count += 1
         self._frame_times.append(now)
+        if raw and raw[4:5] == bytes([protocol.RESP_MEASUREMENT]):
+            # A measurement frame - the stream of readings.
+            self._measure_times.append(now)
         self._frame_arrived()
         if self._on_frame is not None:
             try:
