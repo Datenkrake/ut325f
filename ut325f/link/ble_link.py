@@ -19,7 +19,10 @@ import time
 
 from .base import FrameBuffer, Link, LinkError
 
-DEFAULT_ADDRESS = "40:00:00:00:00:00"
+#: The meter has no address of its own that is worth hard coding - every
+#: unit has its own.  The meter is found by its name instead, and the
+#: address is only a fallback for the case that the name is not readable.
+DEFAULT_ADDRESS = ""
 DEVICE_NAME_PREFIX = "UT325F"
 SERVICE_UUID = "ff12"
 NOTIFY_UUID = "ff02"
@@ -122,7 +125,7 @@ class BleSession:
         device_path = self._find_device(manager)
         if device_path is None:
             raise DeviceUnknown("the device %s is unknown to BlueZ - run a scan"
-                                % self.address)
+                                % (self.address or "of the meter"))
 
         device = bus.get_object("org.bluez", device_path)
         props = dbus.Interface(device, "org.freedesktop.DBus.Properties")
@@ -221,17 +224,34 @@ class BleSession:
             pass
 
     def _find_device(self, manager):
-        wanted = self.address.upper()
+        """The BlueZ object path of the meter.
+
+        The address is used when one is configured.  Otherwise the meter is
+        found by its name - every unit has its own address, so a hard coded
+        one would only ever work for the meter it was taken from.
+        """
         objects = manager.GetManagedObjects()
+        if self.address:
+            wanted = self.address.upper()
+            for path, interfaces in objects.items():
+                if "org.bluez.Device1" not in interfaces:
+                    continue
+                address = str(interfaces["org.bluez.Device1"].get("Address", "")).upper()
+                if address == wanted:
+                    return path
+            suffix = "DEV_" + self.address.replace(":", "_").upper()
+            for path in objects:
+                if path.upper().endswith(suffix):
+                    return path
+            return None
+
+        # No address: the meter is found by the prefix of its name.
         for path, interfaces in objects.items():
             if "org.bluez.Device1" not in interfaces:
                 continue
-            address = str(interfaces["org.bluez.Device1"].get("Address", "")).upper()
-            if address == wanted:
-                return path
-        suffix = "DEV_" + self.address.replace(":", "_").upper()
-        for path in objects:
-            if path.upper().endswith(suffix):
+            props = interfaces["org.bluez.Device1"]
+            name = str(props.get("Name", "") or props.get("Alias", ""))
+            if name.upper().startswith(DEVICE_NAME_PREFIX.upper()):
                 return path
         return None
 
@@ -409,6 +429,18 @@ def scan_devices(prefix=DEVICE_NAME_PREFIX, seconds=10):
         pass
     collect()
     return _describe(found)
+
+
+def find_meter(prefix=DEVICE_NAME_PREFIX):
+    """The address of the first meter that BlueZ knows about.
+
+    This is how the address of the meter is found: every unit has its own,
+    so it is looked up rather than configured.
+    """
+    for device in scan_devices(prefix):
+        if device["name"].upper().startswith(prefix.upper()):
+            return device["address"]
+    return None
 
 
 def _describe(found):

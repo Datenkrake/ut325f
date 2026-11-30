@@ -9,7 +9,9 @@ extracted with innoextract) plus live captures from the hardware.
   USB-serial link + Bluetooth LE.
 - USB: CH340 (`1a86:7523`), node `/dev/ttyUSB0`,
   `/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0`.
-- BLE: name `UT325F 0000000000`, address `40:00:00:00:00:00`.
+- BLE: the meter advertises itself as `UT325F <serial>`, so it is found by
+  the prefix of that name.  Every unit has its own Bluetooth address, so
+  none is hard coded anywhere in this repository.
   The meter serves **one** BLE central at a time.
 
 ## Transport (USB serial)

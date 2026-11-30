@@ -33,6 +33,9 @@ an environment variable (`UT325F_*`) or by a command line flag - see
 `ut325f --help`.  The app writes its log and the downloaded records below
 `data/`.
 
+The meter is found by its name over Bluetooth (`UT325F <serial>`), so no
+address of a particular unit is needed - every meter has its own.
+
 The browser shows the four channels, a graph of the last hours, the
 settings of the meter, the stored records, the MQTT state and the event
 log.  The API is documented at `/api/docs`.
@@ -129,8 +132,13 @@ uv run pytest                        # the whole suite
 python3 tests/test_capture.py        # decode the real capture in tests/
 python3 tests/test_tools.py          # both tools against a simulated meter
 python3 tools/check_ui.py            # the web UI in a real browser
+python3 tools/test_broker.py         # a tiny MQTT broker for the tests
 ```
 
 The vendor's Windows app (`UT325F release.exe`) is in `UT325F/`; it was used
 as the reference for the protocol.  The file is not in git - it is 16 MB of
-vendor binaries.
+vendor binaries, and it is not ours to redistribute.
+
+## License
+
+MIT - see [LICENSE](LICENSE).

@@ -24,7 +24,9 @@ DEFAULTS = {
         "transport": "usb",
         "port": "/dev/ttyUSB0",
         "baud": 115200,
-        "ble_address": "40:00:00:00:00:00",
+        # The address of the meter over Bluetooth.  Every unit has its own,
+        # so it is looked up by the name of the meter when it is empty.
+        "ble_address": "",
         "sync_clock": True,
     },
     "history": {

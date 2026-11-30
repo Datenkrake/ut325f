@@ -17,8 +17,9 @@ transport = "usb"
 # stable by-id link is preferred when it exists.
 port = "/dev/ttyUSB0"
 baud = 115200
-# The meter's Bluetooth address, used when the scan does not find it.
-ble_address = "40:00:00:00:00:00"
+# The address of the meter over Bluetooth.  Every unit has its own, so it
+# is looked up by the name of the meter when this is empty.
+ble_address = ""
 # Set the clock of the meter when the link comes up.
 sync_clock = true
 

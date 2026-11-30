@@ -25,6 +25,7 @@ from .. import records as records_module
 from .. import recovery
 from ..device import Device, DeviceError
 from ..link.base import LinkError, LinkState
+from ..link.ble_link import find_meter as ble_find_meter
 from ..link.serial_link import SerialLink, resolve_port
 from ..link.simulator import SimulatorLink
 from . import mqtt as mqtt_module
@@ -162,8 +163,11 @@ class Runtime:
         if transport == "ble":
             from ..link.ble_link import BleLink
 
-            return BleLink(address or self.config.get("link", "ble_address"),
-                           on_frame=self._on_frame)
+            address = address or self.config.get("link", "ble_address", "")
+            if not address:
+                # Every meter has its own address, so it is looked up.
+                address = ble_find_meter() or ""
+            return BleLink(address, on_frame=self._on_frame)
         if transport == "usb":
             port = resolve_port(self.config.get("link", "port", "/dev/ttyUSB0"))
             return SerialLink(port, self.config.get("link", "baud", 115200),
