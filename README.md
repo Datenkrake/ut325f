@@ -1,0 +1,76 @@
+# uni-t_utils
+
+Tools for the UNI-T UT325F 4-channel thermocouple meter (and its siblings in
+the UT3xx line), reverse engineered from the vendor's own Windows app and
+verified against the hardware.
+
+Python 3, standard library only - no pyserial, no bleak.
+
+## Live readings
+
+The meter pushes a frame per second on its own; nothing has to be sent.
+
+```bash
+python3 unit325f.py                 # stream over USB serial (/dev/ttyUSB0)
+python3 unit325f.py --csv           # CSV on stdout
+python3 unit325f_ble.py             # stream over Bluetooth LE
+python3 unit325f.py --seconds 30    # stop after 30 s (default: until ctrl-c)
+```
+
+```
+T1   23.158 T2    0.000 T3    0.000 T4    0.000 | aux   23.844 | 00 30 30 30
+```
+
+`C` marks the channel status bytes (`00` = thermocouple attached, `30` = none).
+
+## Stored records
+
+The meter keeps recordings in its internal memory. Downloading them uses the
+same serial link:
+
+```bash
+python3 unit325f_records.py -o records.csv      # download everything
+python3 unit325f_records.py --json -o records.json
+python3 unit325f_records.py --blocks 10          # only the first 10 blocks
+python3 unit325f_records.py -p /dev/ttyUSB1      # another port
+```
+
+Only read-only commands are sent (`0x30` device info, `0x33` record count,
+`0x32` read records). The CSV has one row per record with the timestamp, the
+four channel temperatures, the thermocouple types and the checksum verdict.
+
+## Controlling the meter
+
+```bash
+python3 unit325f_ctl.py info         # name and firmware
+python3 unit325f_ctl.py settings     # HOLD, Bluetooth, interval, unit, ...
+python3 unit325f_ctl.py count        # stored record count
+python3 unit325f_ctl.py interval 1   # set the sampling interval to 1 s
+python3 unit325f_ctl.py start        # start recording
+python3 unit325f_ctl.py stop         # stop recording
+python3 unit325f_ctl.py ble on       # turn the meter's Bluetooth on or off
+```
+
+If the meter gets stuck showing a clock badge and a difference mode instead of
+live readings, `unit325f_recover.py` resets its settings (the stored records
+are kept), sets the interval back to one second and starts the recording.
+
+```bash
+python3 unit325f_recover.py
+```
+
+## Protocol
+
+`PROTOCOL.md` documents the transport, the frame layout in both directions,
+the command set, the setting ids and the record layout, with the evidence
+behind each claim.
+
+## Tests
+
+```bash
+python3 tests/test_capture.py    # decode the real capture in tests/
+python3 tests/test_tools.py      # both tools against a simulated meter
+```
+
+The vendor's Windows app (`UT325F release.exe`) is in `UT325F/`; it was used
+as the reference for the protocol.
