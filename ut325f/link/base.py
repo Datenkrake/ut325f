@@ -206,6 +206,7 @@ class Link:
         self._on_frame = on_frame
         self._on_state = on_state
         self._last_frame_at = None
+        self._opened_at = None
         self._frame_count = 0
         self._frame_times = deque(maxlen=200)
         self._measure_times = deque(maxlen=200)
@@ -239,11 +240,36 @@ class Link:
     def connected(self):
         return self._state is LinkState.CONNECTED
 
+    @property
+    def bad_frames(self):
+        """The number of frames that did not survive the checksum.
+
+        The link drops them and resynchronises on the next sync marker, so
+        they are invisible unless somebody counts them.  A number that grows
+        means the USB link is losing bytes.
+        """
+        buffer = getattr(self, "_buffer", None)
+        return buffer.bad_frames if buffer is not None else 0
+
     def age(self):
         """Seconds since the last frame, or ``None`` if none arrived yet."""
         if self._last_frame_at is None:
             return None
         return time.time() - self._last_frame_at
+
+    def silence(self):
+        """How long the link has been quiet.
+
+        Before the first frame arrives the silence is measured from the
+        moment the link was opened - the meter needs a moment to say
+        anything, and a link that is still waiting for its first frame is
+        not stale.
+        """
+        if self._last_frame_at is not None:
+            return time.time() - self._last_frame_at
+        if self._opened_at is not None:
+            return time.time() - self._opened_at
+        return None
 
     def rate(self, window=10.0):
         """The rate of the measurement frames over the last seconds.
@@ -278,8 +304,12 @@ class Link:
         between.  The threshold is therefore generous: a link that was
         talking a moment ago is not stale because it is quiet for a few
         seconds.
+
+        The meter also only sends a frame when the measurement changes, so
+        a steady reading is quiet for minutes at a time.  That is not a
+        broken link - the meter is simply not saying anything.
         """
-        return max(15.0, 10.0 * (self.interval or 1.0))
+        return max(60.0, 10.0 * (self.interval or 1.0))
 
     def set_state(self, state, error=None):
         """Change the state and notify the listener."""
@@ -317,6 +347,7 @@ class Link:
         # the link would be stale right after the reconnect, because the age
         # of the last frame of the *old* transport is still counted.
         self._last_frame_at = None
+        self._opened_at = time.time()
         try:
             await self._open()
         except Exception as exc:
@@ -354,9 +385,16 @@ class Link:
 
     async def _check_state(self):
         """One step of the state machine."""
-        age = self.age()
+        silence = self.silence()
+        if self._error is not None and self._state in (LinkState.CONNECTED,
+                                                       LinkState.STALE):
+            # The transport reported a failure - the port is gone.  That is
+            # not a quiet meter, so the transport is opened again: this is
+            # what happens when the cable is pulled and plugged in again.
+            await self._reconnect()
+            return
         if self._state is LinkState.CONNECTED:
-            if age is None or age > self.stale_after():
+            if silence is None or silence > self.stale_after():
                 # No frame since the link was opened, or none for a while:
                 # the meter is quiet.  That is not a broken transport, so the
                 # port is not torn down - the reset to the known state is
@@ -364,11 +402,16 @@ class Link:
                 self.set_state(LinkState.STALE)
             return
         if self._state is LinkState.STALE:
+            if silence is not None and silence <= self.stale_after():
+                # The meter is talking again - it sends when the value
+                # changes, so a quiet link comes back on its own.
+                self.set_state(LinkState.CONNECTED)
+                return
             if not self.reopen_on_stale:
                 # The transport is fine, the meter is quiet.  Wait for the
                 # user (or the device layer) to do something about it.
                 return
-            if age is None or age > self.stale_after() + 10.0:
+            if silence is None or silence > self.stale_after() + 10.0:
                 await self._reconnect()
             return
         if self._state is LinkState.ERROR:

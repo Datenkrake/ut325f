@@ -167,6 +167,48 @@ def test_the_simulator_and_the_pty_meter_agree():
         assert sample["status"] == [0x00, 0x30, 0x30, 0x30]
 
 
+def test_a_link_that_reports_a_failure_opens_again():
+    """A port that disappeared has to be opened again.
+
+    That is what happens when the cable is pulled: the node is gone and
+    the app has to pick the meter up when it is plugged in again.  A quiet
+    meter is something else - there the port is left alone.
+    """
+    async def run():
+        link = SimulatorLink(interval=0.02)
+        await link.open()
+        try:
+            link.set_state(link.state, "the serial port disappeared")
+            await asyncio.sleep(3.0)
+            return link.state, link.error
+        finally:
+            await link.close()
+
+    state, error = asyncio.run(run())
+    assert state is LinkState.CONNECTED
+    assert error is None
+
+
+def test_a_quiet_link_comes_back_when_the_meter_sends_again():
+    """The meter only sends a frame when the measurement changes.
+
+    A quiet link is therefore normal - and it has to recover on its own
+    when the frames come back.
+    """
+    async def run():
+        link = SimulatorLink(interval=0.02)
+        await link.open()
+        try:
+            link.set_state(LinkState.STALE)
+            await asyncio.sleep(1.5)
+            return link.state
+        finally:
+            await link.close()
+
+    state = asyncio.run(run())
+    assert state is LinkState.CONNECTED
+
+
 def test_the_link_state_follows_the_transport():
     async def run():
         link = SimulatorLink(interval=0.02)
