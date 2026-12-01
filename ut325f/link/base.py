@@ -166,6 +166,16 @@ class FrameBuffer:
                 self.bad_frames += 1
                 del self._buffer[:2]
                 continue
+            if len(self._buffer) >= 5 and not self._length_is_known(length,
+                                                                  self._buffer[4]):
+                # The length belongs to no frame of this type: the sync
+                # marker was found in the middle of a frame.  Waiting for
+                # the rest of it would swallow the good frames behind it,
+                # so the marker is dropped and the buffer looks for the
+                # next one.
+                self.bad_frames += 1
+                del self._buffer[:2]
+                continue
             end = 4 + length
             if len(self._buffer) < end:
                 break
@@ -179,6 +189,18 @@ class FrameBuffer:
                 continue
             del self._buffer[:end]
             yield frame
+
+    @staticmethod
+    def _length_is_known(length, rtype):
+        """True when the length of the frame is one the meter sends.
+
+        The response type is the first byte of the payload, so it is known
+        as soon as the header is complete.  A frame whose type is not in
+        :data:`protocol.FRAME_LENGTHS` is accepted with any length: the
+        meter may send types this version does not know yet.
+        """
+        expected = protocol.FRAME_LENGTHS.get(rtype)
+        return expected is None or expected == length
 
 
 class Link:

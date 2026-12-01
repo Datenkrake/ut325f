@@ -994,6 +994,15 @@ class _Job:
             self.download = records_module.RecordDownload(runtime.device,
                                                           block_count=self.blocks)
             await self.download.run()
+            if not self.download.records:
+                # Nothing came back: the meter did not answer the download
+                # command.  No file is written - an empty one would look
+                # like a download that worked.
+                self.state = "error"
+                self.detail = self.download.error or (
+                    "the meter did not answer the download command 0x32")
+                runtime._log("error", "the download failed: %s" % self.detail)
+                return
             stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
             name = "ut325f-%s.%s" % (stamp, self.format)
             self.path = os.path.join(runtime.config.records_dir, name)

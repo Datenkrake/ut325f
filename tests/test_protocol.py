@@ -102,6 +102,34 @@ def test_decode_record_block_needs_a_full_block():
         proto.decode_record_block(bytes([proto.RESP_RECORD_BLOCK]) + bytes(10))
 
 
+def test_decode_record_block_accepts_a_partial_last_block():
+    """The last block of a meter with fewer than 32 records is shorter."""
+    record = bytearray(32)
+    record[10:16] = bytes([26, 11, 28, 15, 45, 27])
+    struct.pack_into("<4f", record, 16, 1.0, 2.0, 3.0, 4.0)
+    checksum = proto.record_checksum(bytes(record))
+    block = struct.pack("<H", checksum) + bytes(record[2:])
+    # 28 records: the last block of a meter that holds 60.
+    payload = (bytes([proto.RESP_RECORD_BLOCK]) + struct.pack(">H", 1)
+               + block * 28)
+    records = proto.decode_record_block(payload)
+    assert len(records) == 28
+    assert records[0]["block"] == 1
+    assert records[0]["index"] == proto.RECORDS_PER_BLOCK
+    assert all(r["checksum_ok"] for r in records)
+
+
+def test_decode_record_block_needs_whole_records():
+    """A payload that is not a whole number of records is an error."""
+    record = bytearray(32)
+    checksum = proto.record_checksum(bytes(record))
+    block = struct.pack("<H", checksum) + bytes(record[2:])
+    payload = (bytes([proto.RESP_RECORD_BLOCK]) + struct.pack(">H", 0)
+               + block + bytes(5))
+    with pytest.raises(ValueError):
+        proto.decode_record_block(payload)
+
+
 def test_record_checksum_detects_a_broken_record():
     record = bytearray(32)
     record[10:16] = bytes([26, 11, 28, 15, 45, 27])

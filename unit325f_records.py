@@ -30,6 +30,10 @@ from ut325f.link.serial_link import DEFAULT_PORT, open_serial, read_frames
 from ut325f.records import write_csv, write_json
 
 BLOCK_TIMEOUT = 20.0
+#: How many blocks one command asks for.  One block is a frame of 1033
+#: bytes, and the USB link loses bytes when it has to carry a lot of them
+#: at once - so the download asks for one block at a time.
+BLOCKS_PER_COMMAND = 1
 
 
 class Meter:
@@ -147,13 +151,20 @@ def main():
             blocks = min(blocks, args.blocks)
 
         records = []
-        for first in range(0, blocks, 8):
-            last = min(first + 8, blocks)
+        for first in range(0, blocks, BLOCKS_PER_COMMAND):
+            last = min(first + BLOCKS_PER_COMMAND, blocks)
             print("reading blocks %d..%d" % (first, last - 1))
             records.extend(meter.read_blocks(first, last - first,
                                              timeout=args.timeout))
     finally:
         os.close(fd)
+
+    # The meter fills the last block up to its full size, even when the
+    # record count does not fill it.  The records past the count are
+    # padding - they are dropped, so the file holds exactly the records the
+    # meter reported.
+    if count is not None:
+        records = [record for record in records if record["index"] < count]
 
     bad = [rec for rec in records if not rec["checksum_ok"]]
     print("read %d records, %d checksum failures" % (len(records), len(bad)))

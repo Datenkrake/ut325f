@@ -102,6 +102,24 @@ RECORDS_PER_BLOCK = 32
 RECORD_CHECKSUM_MAGIC = 0x55AB
 RECORD_TS_OFFSET = 10
 
+#: The length field of every frame the meter sends.  The length counts the
+#: payload and the two checksum bytes, so it is the size of the frame minus
+#: the sync marker and the length field itself.
+#:
+#: A lost byte makes the buffer find a sync marker in the middle of a frame
+#: and read a length that belongs to no frame at all.  The buffer uses this
+#: set to throw such a length away instead of waiting for thousands of
+#: bytes that will never arrive.
+FRAME_LENGTHS = {
+    RESP_DEVICE_INFO: 25,        # 23 byte payload
+    RESP_MEASUREMENT: 52,        # 50 byte payload
+    RESP_RECORD_BLOCK: 1029,     # 1 + 2 + 32 * 32 byte payload
+    RESP_PROGRESS: 8,            # 6 byte payload
+    RESP_FINISHED: 3,            # 1 byte payload
+    RESP_RECORD_COUNT: 7,        # 5 byte payload
+    RESP_SETTING: 19,           # 17 byte payload
+}
+
 #: thermocouple type codes used by the device
 TC_TYPES = {0: "K", 1: "J", 2: "T", 3: "E", 4: "R", 5: "S", 6: "N", 7: "B"}
 
@@ -259,18 +277,25 @@ def decode_record_block(payload, block_index=None):
 
     ``payload`` is the response payload, i.e. body[0] is the response type.
     The block carries its own start block index in payload[1:3].
+
+    A block holds up to :data:`RECORDS_PER_BLOCK` records.  The last block of
+    a meter whose record count is not a multiple of that holds fewer, so a
+    payload that is not a whole number of records is an error but a short
+    one is not: it decodes into as many records as it carries.
     """
     if not payload or payload[0] != RESP_RECORD_BLOCK:
         raise ValueError("not a record block payload")
     if block_index is None:
         block_index = struct.unpack_from(">H", payload, 1)[0]
     data = payload[3:]
-    if len(data) != RECORDS_PER_BLOCK * RECORD_SIZE:
-        raise ValueError("record block payload has %d payload bytes, expected %d"
-                         % (len(data), RECORDS_PER_BLOCK * RECORD_SIZE))
+    if len(data) % RECORD_SIZE:
+        raise ValueError("record block payload has %d payload bytes, which is "
+                         "not a whole number of %d byte records"
+                         % (len(data), RECORD_SIZE))
+    count = len(data) // RECORD_SIZE
     return [decode_record(data[i * RECORD_SIZE:(i + 1) * RECORD_SIZE],
                           block_index, i)
-            for i in range(RECORDS_PER_BLOCK)]
+            for i in range(count)]
 
 
 def decode_record_count(payload):

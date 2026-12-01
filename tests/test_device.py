@@ -266,6 +266,138 @@ def test_a_block_that_the_link_lost_is_asked_for_again():
     assert [r["block"] for r in records] == [0] * 32 + [1] * 32
 
 
+def test_a_meter_that_loses_multi_block_bursts_is_still_read():
+    """The download asks for one block at a time.
+
+    A block frame is 1033 bytes and the USB link loses bytes when it has
+    to carry a lot of them at once.  A meter whose multi-block answers do
+    not survive the link must still be read completely.
+    """
+    from ut325f import protocol as proto
+
+    class BurstLossyMeter(SyntheticMeter):
+        """A meter whose multi-block answers do not survive the link."""
+
+        def __init__(self, records=64):
+            super().__init__(records=records)
+            self.commands = []
+
+        def handle(self, payload):
+            if payload[0] != proto.CMD_READ_RECORDS:
+                return super().handle(payload)
+            self.commands.append(payload)
+            count = proto.struct.unpack_from(">H", payload, 3)[0]
+            if count == 1:
+                return super().handle(payload)
+            # A burst of several blocks does not survive: the answer is
+            # mangled on the way to the host, so the frame is dropped.
+            return [bytes([proto.RESP_RECORD_BLOCK]) + bytes(100)]
+
+    async def go():
+        meter = BurstLossyMeter()
+        device = await make_device(meter)
+        try:
+            from ut325f.records import RecordDownload
+
+            download = RecordDownload(device)
+            records = await download.run()
+            return records, download, meter
+        finally:
+            await device.stop()
+
+    records, download, meter = run(go())
+    # Every command asked for a single block.
+    assert meter.commands
+    for command in meter.commands:
+        assert proto.struct.unpack_from(">H", command, 3)[0] == 1
+    # The download still holds every record.
+    assert len(records) == 64
+    assert download.blocks_done == 2
+    assert all(r["checksum_ok"] for r in records)
+
+
+def test_a_meter_that_answers_no_download_at_all_is_reported():
+    """A meter that ignores the download command is an error, not an empty file."""
+    from ut325f import protocol as proto
+
+    class SilentMeter(SyntheticMeter):
+        """A meter that never answers the download command."""
+
+        def handle(self, payload):
+            if payload[0] == proto.CMD_READ_RECORDS:
+                return []
+            return super().handle(payload)
+
+    async def go():
+        meter = SilentMeter()
+        device = await make_device(meter)
+        try:
+            from ut325f.records import RecordDownload
+
+            download = RecordDownload(device, timeout=0.2, retries=2,
+                                      retry_pause=0.0)
+            records = await download.run()
+            return records, download
+        finally:
+            await device.stop()
+
+    records, download = run(go())
+    assert records == []
+    assert download.error
+    assert "0x32" in download.error
+
+
+def test_the_records_past_the_count_are_dropped():
+    """The meter fills the last block up to its full size.
+
+    The records past the count are padding without a valid checksum, so
+    the download must not keep them.
+    """
+    from ut325f import protocol as proto
+
+    class PaddedMeter(SyntheticMeter):
+        """A meter with 39 records, so the last block is padded."""
+
+        def __init__(self):
+            super().__init__(records=39)
+
+        def handle(self, payload):
+            if payload[0] != proto.CMD_READ_RECORDS:
+                return super().handle(payload)
+            out = []
+            for body in super().handle(payload):
+                if body[0] != proto.RESP_RECORD_BLOCK:
+                    out.append(body)
+                    continue
+                index = proto.struct.unpack_from(">H", body, 1)[0]
+                chunk = body[3:]
+                if index == 1:
+                    # The meter pads the last block with 0xff.
+                    chunk = (chunk[:7 * proto.RECORD_SIZE]
+                             + b"\xff" * (25 * proto.RECORD_SIZE))
+                out.append(bytes([proto.RESP_RECORD_BLOCK])
+                           + proto.struct.pack(">H", index) + chunk)
+            return out
+
+    async def go():
+        meter = PaddedMeter()
+        device = await make_device(meter)
+        try:
+            from ut325f.records import RecordDownload
+
+            download = RecordDownload(device)
+            records = await download.run()
+            return records, download
+        finally:
+            await device.stop()
+
+    records, download = run(go())
+    # Only the 39 records the meter reported.
+    assert len(records) == 39
+    assert all(r["checksum_ok"] for r in records)
+    assert [r["index"] for r in records] == list(range(39))
+
+
 def test_a_slow_transfer_does_not_time_out():
     """The timeout is for the next frame, not for the whole transfer.
 

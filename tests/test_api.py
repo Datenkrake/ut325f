@@ -151,6 +151,65 @@ def test_an_unknown_job_is_a_404(client):
     assert client.get("/api/jobs/nope").status_code == 404
 
 
+def test_a_meter_that_answers_no_download_fails_the_job(config, monkeypatch):
+    """A download that gets nothing is an error and writes no file.
+
+    The meter ignores the download command, so the job has to end in the
+    error state - and no file may be written, because an empty one would
+    look like a download that worked.
+    """
+    from ut325f import records as records_module
+    from ut325f.app.server import Runtime, create_app
+    from ut325f.link.simulator import SimulatorLink, SyntheticMeter
+
+    # The download gives up quickly, so the test does not wait for the
+    # real timeouts of a meter that never answers.
+    monkeypatch.setattr(records_module, "BLOCK_TIMEOUT", 0.2)
+    monkeypatch.setattr(records_module, "RETRIES", 2)
+    monkeypatch.setattr(records_module, "RETRY_PAUSE", 0.0)
+
+    class SilentMeter(SyntheticMeter):
+        """A meter that never answers the download command."""
+
+        def handle(self, payload):
+            if payload[0] == 0x32:
+                return []
+            return super().handle(payload)
+
+    class SilentRuntime(Runtime):
+        """A runtime whose simulator meter ignores the download command."""
+
+        def make_link(self, transport, address=None):
+            return SimulatorLink(meter=SilentMeter(),
+                                 on_frame=self._on_frame)
+
+    runtime = SilentRuntime(config)
+    app = create_app(config, runtime)
+    with TestClient(app) as test_client:
+        body = test_client.post("/api/device/records/download",
+                                json={"format": "csv"}).json()
+        assert body["ok"] is True
+        job_id = body["data"]["id"]
+
+        import time
+
+        job = {}
+        for _ in range(600):
+            job = test_client.get("/api/jobs/%s" % job_id).json()
+            if job["state"] != "running":
+                break
+            time.sleep(0.05)
+        assert job["state"] == "error", job
+        assert "0x32" in job["detail"]
+        assert job["records"] == 0
+        assert job["path"] is None
+
+        # No file was written.
+        files = test_client.get("/api/records").json()
+        assert files["ok"] is True
+        assert files["files"] == []
+
+
 def test_the_erase_needs_the_confirmation(client):
     body = client.post("/api/device/records/erase", json={}).json()
     assert body["ok"] is False

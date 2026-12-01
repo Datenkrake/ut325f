@@ -329,9 +329,9 @@ meter, not a setting: the settings answer still shows byte 10 = `00`
 after the timing mode was left.  The mode has to be left with the button
 on the meter; there is no command for it.
 
-### The record download does not answer (2026-12-01, open)
+### The record download does not answer (2026-12-01, closed)
 
-The meter answers the record count (`0x33`), but the download (`0x32`) is
+The meter answers the record count (`0x33`), but the download (`0x32`) was
 ignored - in every shape of the command that was tried:
 
 ```
@@ -374,6 +374,48 @@ What is still open: why the meter ignores `0x32` on this meter.  The
 manual says the stored data is read with the PC software, so the command
 has to exist.  The "USB communication" entry of the meter's menu was on
 (the USB symbol is on the display).
+
+#### The byte level settles it: the meter does answer (2026-12-01)
+
+The "the meter ignores `0x32`" conclusion above was **wrong**.  It came
+from the app, which only ever saw *frames*: a frame that does not survive
+the checksum is invisible to it, so "no frame" and "the meter said
+nothing" look the same.
+
+The raw bytes tell the two apart.  Dumping every byte that comes back
+after `32 00 00 00 01` shows that the meter does answer - with the
+progress frame, the record block and the finished frame of the capture of
+2026-11-28:
+
+```
+aa 55 00 08 03 00 01 00 01 03 01 0f      progress
+aa 55 04 05 02 00 00 <1024 bytes> <2>     record block 0
+aa 55 00 03 04 01 06                     finished
+```
+
+The record block frame is complete: its length is right, its checksum is
+right and all 32 of its records have a good checksum of their own.
+
+So the meter was never ignoring `0x32`.  What the app saw was the USB
+link destroying the answer (see the next section), and the frames that
+survived were too few to notice.
+
+Two things came out of the byte level:
+
+- the answer arrives in **bursts**, and a burst of several blocks does
+  not survive the link - so the download asks for one block at a time,
+- the meter fills the last block up to its full size (see above), so the
+  records past the count are dropped.
+
+With both, the download works: 39 of 39 records with a good checksum from
+a meter that holds 39 records.
+
+The "the record count is stuck" is explained too.  The meter **does** store
+records: the 39 it holds carry the timestamps of three bursts on
+2026-12-01 (02:38, 02:40 and 10:42), and inside a burst the values change
+from record to record.  A burst is written when the measurement changes -
+a probe that sits still does not make the count grow.  That is why the
+count looked stuck: nothing moved the probe while it was watched.
 
 ### The answers are lost in the bursts (2026-12-01)
 
@@ -486,6 +528,30 @@ The number of stored records is asked for with command `0x33`; the answer
 is type `0x05` with a uint32 big endian count in payload bytes 1..4. The
 app turns the count into blocks with `ceil(count / 32)` and never asks for
 more than 2500 blocks (80000 records) in one request.
+
+### Ask for one block per command
+
+A block frame is 1033 bytes, and the USB link drops bytes when it has to
+carry a lot of them at once (see below). So the download asks for **one
+block per command**: a burst of one block is 1033 bytes and survives, a
+burst of many blocks does not.
+
+The block that is missing is asked for again - every block carries the
+index it starts at, so a gap is noticed.
+
+### The last block is padded (2026-12-01)
+
+The meter fills the last block up to its full size, even when the record
+count does not fill it.  A meter with 39 records answers the second block
+with 32 records: the first 7 are real, the other 25 are `ff` padding
+without a valid checksum.
+
+So the record count is what says how many records are real, and the
+records past it are dropped - otherwise the download of a meter with 39
+records would hand out 64, a quarter of them padding.
+
+A block that carries fewer than 32 records is decoded as well: a meter
+that answers with a short last block is not an error.
 
 ### Record layout (32 bytes)
 

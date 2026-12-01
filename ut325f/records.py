@@ -23,6 +23,10 @@ BLOCK_TIMEOUT = 20.0
 RETRIES = 6
 #: The pause between two attempts.
 RETRY_PAUSE = 3.0
+#: How many blocks one command asks for.  One block is a frame of 1033
+#: bytes, and the USB link loses bytes when it has to carry a lot of them
+#: at once - so the download asks for one block at a time.
+BLOCKS_PER_COMMAND = 1
 
 #: The frame types of a record transfer.
 TRANSFER_TYPES = (protocol.RESP_RECORD_BLOCK, protocol.RESP_PROGRESS,
@@ -41,11 +45,20 @@ class RecordDownload:
     """
 
     def __init__(self, device, start_block=0, block_count=None,
-                 timeout=BLOCK_TIMEOUT):
+                 timeout=None, blocks_per_command=None, retries=None,
+                 retry_pause=None):
         self.device = device
         self.start_block = start_block
         self.block_count = block_count
-        self.timeout = timeout
+        self.timeout = BLOCK_TIMEOUT if timeout is None else timeout
+        #: How many blocks one command asks for.
+        self.blocks_per_command = (BLOCKS_PER_COMMAND
+                                   if blocks_per_command is None
+                                   else max(1, blocks_per_command))
+        #: How often a command is sent again while the meter sleeps.
+        self.retries = RETRIES if retries is None else retries
+        #: The pause between two attempts.
+        self.retry_pause = RETRY_PAUSE if retry_pause is None else retry_pause
         self.records = []
         self.blocks_done = 0
         self.blocks_total = block_count or 0
@@ -56,6 +69,8 @@ class RecordDownload:
         self._blocks = {}
         #: The number of blocks the download asked for.
         self._wanted = 0
+        #: The number of records the meter reported, if it answered.
+        self._count = None
 
     @property
     def progress(self):
@@ -78,6 +93,7 @@ class RecordDownload:
         count = await self._record_count()
         if count is None:
             raise DeviceError("the meter did not report its record count")
+        self._count = count
         total = protocol.blocks_for(count)
         if self.block_count:
             total = min(total, self.block_count)
@@ -86,13 +102,52 @@ class RecordDownload:
             self.finished = True
             return self.records
 
-        payload = protocol.cmd_read_records_payload(self.start_block, total)
         #: The blocks we asked for - the meter may report more.
         self._wanted = total
-        # The meter sleeps: it answers a command only when it is awake, and
-        # it wakes up when something happens.  So the command is sent again
-        # and again until the blocks arrive.
-        for _attempt in range(RETRIES):
+        # The blocks are asked for one command at a time: a block is a
+        # frame of 1033 bytes, and the USB link loses bytes when it has to
+        # carry a lot of them at once.  The meter sleeps: it answers a
+        # command only when it is awake, and it wakes up when something
+        # happens - so the command is sent again and again until the block
+        # arrives.
+        for start, span in _chunks(range(self.start_block,
+                                        self.start_block + total),
+                                   self.blocks_per_command):
+            if self.cancelled:
+                break
+            await self._ask_for(start, span)
+
+        self.finished = True
+
+        # The USB link loses bytes in the bursts: a block that did not
+        # survive the checksum is missing.  They are asked for again.
+        if not self.cancelled:
+            await self._fill_the_gaps()
+
+        self.records = self._assemble()
+        self.blocks_done = len(self._blocks)
+        if not self.records:
+            self.error = self._failure()
+        return self.records
+
+    def _failure(self):
+        """Why the download did not bring the records."""
+        missing = self._missing()
+        if not missing:
+            return "the meter did not answer the download command 0x32"
+        return ("the meter did not answer the download command 0x32 for "
+                "%d block(s): %s"
+                % (len(missing),
+                   ", ".join(str(index) for index in missing[:10])))
+
+    async def _ask_for(self, start, span):
+        """Ask for a run of blocks until they arrive.
+
+        The meter sleeps, so the command is sent again and again until the
+        blocks come or the attempts run out.
+        """
+        payload = protocol.cmd_read_records_payload(start, span)
+        for _attempt in range(self.retries):
             try:
                 async for frame in self.device.transfer(
                         payload, TRANSFER_TYPES, timeout=self.timeout):
@@ -104,23 +159,13 @@ class RecordDownload:
                         break
                     if self.cancelled:
                         break
-                break
+                return
             except Exception as exc:
                 self.error = str(exc)
                 if self.cancelled or self._blocks:
-                    break
+                    return
                 # Nothing came at all - the meter is asleep.  Ask again.
-                await asyncio.sleep(RETRY_PAUSE)
-        self.finished = True
-
-        # The USB link loses bytes in the bursts: a block that did not
-        # survive the checksum is missing.  They are asked for again.
-        if not self.cancelled:
-            await self._fill_the_gaps()
-
-        self.records = self._assemble()
-        self.blocks_done = len(self._blocks)
-        return self.records
+                await asyncio.sleep(self.retry_pause)
 
     async def _record_count(self):
         """The number of stored records.
@@ -129,12 +174,12 @@ class RecordDownload:
         the bursts, and a frame that follows a lost byte does not survive
         the checksum.  So the question is asked again until it is answered.
         """
-        for _attempt in range(RETRIES):
+        for _attempt in range(self.retries):
             try:
                 return await self.device.record_count(timeout=self.timeout)
             except Exception as exc:
                 self.error = str(exc)
-                await asyncio.sleep(RETRY_PAUSE)
+                await asyncio.sleep(self.retry_pause)
         return None
 
     def _add_block(self, frame):
@@ -146,6 +191,15 @@ class RecordDownload:
         if not records:
             return
         index = records[0]["block"]
+        # The meter fills the last block up to its full size, even when the
+        # record count does not fill it.  The records past the count are
+        # padding without a valid checksum - they are dropped, so the
+        # download holds exactly the records the meter reported.
+        if self._count is not None:
+            records = [record for record in records
+                       if record["index"] < self._count]
+        # The block counts as arrived even when it held nothing but
+        # padding - otherwise it would be asked for again and again.
         self._blocks[index] = records
         self.blocks_done = max(self.blocks_done, len(self._blocks))
 
@@ -160,9 +214,9 @@ class RecordDownload:
             missing = self._missing()
             if not missing:
                 return
-            # Ask for the missing blocks in runs, so one lost block does
-            # not cost a whole transfer.
-            for start, count in _runs(missing):
+            # Ask for the missing blocks in small chunks, so one lost block
+            # does not cost a whole transfer.
+            for start, count in _chunks(missing, self.blocks_per_command):
                 if self.cancelled:
                     return
                 payload = protocol.cmd_read_records_payload(start, count)
@@ -195,23 +249,14 @@ class RecordDownload:
             self.blocks_done = max(self.blocks_done, current)
 
 
-def _runs(indices):
-    """The indices as runs of consecutive blocks."""
-    runs = []
-    start = None
-    previous = None
-    for index in indices:
-        if start is None:
-            start = previous = index
-            continue
-        if index == previous + 1:
-            previous = index
-            continue
-        runs.append((start, previous - start + 1))
-        start = previous = index
-    if start is not None:
-        runs.append((start, previous - start + 1))
-    return runs
+def _chunks(indices, size):
+    """The indices as ``(start, count)`` chunks of at most ``size`` blocks."""
+    indices = list(indices)
+    chunks = []
+    for offset in range(0, len(indices), size):
+        run = indices[offset:offset + size]
+        chunks.append((run[0], len(run)))
+    return chunks
 
 
 def write_csv(path, records):
