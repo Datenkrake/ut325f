@@ -13,6 +13,9 @@ The repository holds two things:
 
 ## The web app
 
+<img width="1859" height="1072" alt="image" src="https://github.com/user-attachments/assets/7ea2ff5f-0db7-488b-9dbc-b84e984bf030" />
+
+
 ```bash
 uv sync                     # the virtual environment with fastapi and paho-mqtt
 uv run ut325f               # the app on http://127.0.0.1:8765
