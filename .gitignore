@@ -15,5 +15,8 @@ data/
 # The vendor's Windows app (16 MB binaries) - kept locally, not in git
 UT325F/
 
+# The manual of the meter (a vendor document) - kept locally, not in git
+UT325F User Manual (English).pdf
+
 # Local overrides
 config.local.toml

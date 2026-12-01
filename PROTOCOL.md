@@ -24,6 +24,88 @@ extracted with innoextract) plus live captures from the hardware.
 | stop bits | 1 |
 | flow control | none |
 
+### The meter only sends when the value changes (2026-12-01)
+
+The meter does not push a frame every second.  It sends a frame when the
+measurement changes - so a probe that sits still is silent for minutes at a
+time.  Measured with the app on the meter (2026-12-01, 00:45 to 00:57):
+
+```
+00:45  113 frames, ch1 22.253 .. 22.435
+00:46    9 frames, ch1 22.336 .. 22.368
+00:47   28 frames, ch1 22.327 .. 22.419
+00:48    0 frames          <- the probe was steady
+00:49    0 frames
+00:50    0 frames
+00:51    0 frames
+00:52    0 frames
+00:53   79 frames, ch1 22.486 .. 22.610   <- the probe was touched
+```
+
+Touching the probe brings the frames back within a second.  **A quiet link
+is therefore normal** and it is not a sign of a broken cable.
+
+Two consequences for the app:
+
+* the stale threshold is 60 seconds, not 15 - a steady reading is quiet for
+  minutes,
+* the link recovers on its own when the frames come back: the state goes
+  back to *connected* by itself.
+
+The commands are not affected: the meter answers them whatever the
+measurement does.
+
+### The meter sleeps (2026-12-01)
+
+The meter does not talk while nothing happens.  It sends its measurement
+frames when the measurement changes, and it answers the commands when it is
+awake - the answers travel with the frames.  A key press or a change of the
+measurement wakes it up:
+
+```
++ 0.7 s  ANSWER type 0x05  00 00 00 3c      <- the record count
++ 0.7 s  a measurement frame
+```
+
+and without anything happening:
+
+```
+02:06:37  still waiting for the record count
+02:06:41  still waiting for the record count
+02:06:45  still waiting for the record count
+02:06:49  the meter holds 60 record(s)        <- after the probe was touched
+```
+
+So a command has to be sent again and again until the meter is awake.
+The app does that for the download (`ut325f/records.py`).
+
+### The auto power off switches the meter off (2026-12-01)
+
+The meter has an auto power off, and it was **on**: byte 4 of the settings
+answer is `01`.  With it on, the meter switches itself off after a while -
+and with the meter off, the USB link stops passing data.  That is the
+reason the meter kept switching itself off while it was connected.
+
+The manual says it all: *"The product will shut down automatically if no
+button press occurs for 10 minutes."*  Every key press resets that timer -
+which is also why the meter came back to life when a button was pressed
+after the link had gone quiet.
+
+The setting has an id after all - the ids are bit flags, one per byte of
+the value block, and the one for the auto power off is the bit of the
+third byte:
+
+```
+43 00 08 00 00 00 00 00 00 00 00 00 00 00 00 00
+```
+
+Written against the hardware: the answer changed from
+`06 01 00 00 01 ...` to `06 01 00 00 00 ...` - byte 4, the auto power off,
+went from `01` to `00`.
+
+The app now writes it as part of the *target state*: the meter must not
+switch itself off while it is being measured.
+
 ### The frames come in bursts (2026-11-30)
 
 The meter measures on its own and sends a frame per sampling interval, but
@@ -44,6 +126,51 @@ time of the *arrival* puts a whole burst on one point of the graph, so the
 frames of a burst have to be given the times the meter made them: one
 interval apart, ending with the frame that arrived now.
 
+### The link delivers in bursts and loses bytes (2026-11-30)
+
+The bursts are not a detail of the graph - they decide whether a command is
+answered at all.  What was measured on the wire:
+
+- **The CH340 hands the data over in bursts, every 3 to 30 seconds.**  The
+  meter pushes its frames every second, but the host sees them in packets:
+  19 frames (1064 bytes) arrived in one go.
+- **A burst loses bytes.**  The buffer of the CH340 is 64 bytes; when the
+  meter empties its backlog into it, the frames that do not fit come out
+  with a broken checksum.  Measured: 1 to 8 corrupt frames per burst.  The
+  app drops them and counts them (`FrameBuffer.bad_frames`, reported in the
+  link state).
+- **The answer to a command comes with the next burst.**  The meter
+  answers the command right away, but the answer is delivered together with
+  the measurement frames - measured delays of 3.6 s and of 10 to 30 s.
+- **A command that is sent while the link is stalled is lost.**  The meter
+  never sees it, so it never answers it.
+
+The commands that show it:
+
+```
+$ python3 tools/spike_latency.py 30 120
+--- the command was sent at 22:04:48
+  +  3.59 s  measurement frame 1
+  +  3.59 s  measurement frame 10
+  +  3.59 s  ANSWER type 0x00  55 54 33 32 35 46 ...
+  19 frame(s), 1 answer(s), 8 corrupt frame(s)
+```
+
+```
+$ python3 tools/spike_pulse.py 30 10 10
+  round  1 at 21:27:25: 617 byte(s), 8 frame(s), 1 answer(s)
+  round  2 at 21:27:35: 0 byte(s), 0 frame(s), 0 answer(s)   <- the link stalled
+  round  3 at 21:27:45: 646 byte(s), 11 frame(s), 0 answer(s)
+  round  4 at 21:27:55: 1541 byte(s), 27 frame(s), 1 answer(s)
+```
+
+**This is why the app log was full of "the meter did not answer within
+5.0 s".**  The meter did answer - the answer was on its way, but the link
+delivered it seconds later, and the app had given up.  The app now waits
+for the burst (`link.command_timeout`, 30 s by default), sends the commands
+of a step together instead of one after the other, and sends them only when
+the link is delivering frames.
+
 ### The CH340 stops passing data (2026-11-30)
 
 The CH340 in the meter stops passing data after a while.  The meter shows
@@ -54,10 +181,23 @@ command does not help either.
 Unplugging the USB cable and plugging it in again fixes it every time, and
 the meter streams again right away.
 
+**The cause is the meter itself.**  When it switches itself off (the
+*auto power off*, ten minutes without a button press), the CH340 in it
+stops passing data - and it stays that way until the cable is replugged
+*and* the meter is switched on again.  The replug alone is not enough: the
+meter has to be awake as well.
+
+The stop has **nothing to do with the commands**: the app was connected
+over USB from 19:19 to 20:29 on 2026-11-30 and the link was silent from
+19:46 to 20:29 - 43 minutes without a single command being sent.  The
+commands only decide *whether the answer is noticed*: a command that is
+sent during a stall is lost.
+
 This is why the app does not tear the port down and open it again when the
 link goes quiet: the port is not broken, the CH340 has stopped, and
 reopening it only puts the USB link under more strain.  The app tells the
-user to unplug the cable instead.
+user to unplug the cable instead - and to switch the meter on, if it is
+off.
 
 ## Frame format (56 bytes, once per second, unsolicited)
 
@@ -117,7 +257,7 @@ Commands found in the Windows app; `0x30`, `0x32`, `0x33`, `0x35`, `0x3b`,
 | `0x34` | none | | **erase all stored records** - destructive |
 | `0x35` | none | type `0x06` | read the device settings (16 bytes) |
 | `0x37` | none | type `0x06` | read the device settings (same as `0x35`) |
-| `0x3b` | none | | **reset the settings to factory default, keeps the stored records** |
+| `0x3b` | none | | **reset the settings to factory default** - and it erases the stored records (see below) |
 | `0x42` | 1 byte (`0x24`) | type `0x04` | unknown, part of the app's flash-read flow |
 | `0x43` | setting id (uint16 BE), 13-byte value block | | set a device setting |
 | `0x44` | bitmask (uint16 BE), 8-byte block | | set a channel value (type / offset) |
@@ -131,19 +271,29 @@ order.
 The 13-byte value block carries the setting; the byte that matters depends on
 the id.
 
+The ids are **bit flags, one per byte of the value block**: the first byte
+is `0x0001`, the second `0x0002`, the third `0x0004` and so on.  The
+interval takes `0x0020` for its four bytes.  Every id that was confirmed
+against the hardware fits that pattern.
+
 | id | value | meaning |
 |---|---|---|
 | `0x0002` | block[1] | HOLD on/off |
 | `0x0004` | block[2] | Bluetooth on/off |
+| `0x0008` | block[3] | the auto power off on/off |
 | `0x0020` | block[5..9], uint32 BE | storage / sampling interval in seconds |
-| `0x0040` | | measure mode (0 = max, 1 = min, 2 = normal, 3 = avg) |
+| `0x0040` | block[9] | measure mode (0 = max, 1 = min, 2 = normal, 3 = avg) |
 | `0x0080` | block[10] | temperature unit (0 = °C, 1 = °F, 2 = K) |
-| `0x0100` | | difference mode (0 = normal, 1 = T1, 2 = T2, 3 = T3, 4 = T4) |
+| `0x0100` | block[11] | difference mode (0 = normal, 1 = T1, 2 = T2, 3 = T3, 4 = T4) |
 | `0x0200` | block[12] | mains frequency (0 = 50 Hz, 1 = 60 Hz) |
 
 Setting the interval to one second:
 
     43 00 20 00 00 00 00 00 00 00 00 01 00 00 00 00
+
+Switching the auto power off off:
+
+    43 00 08 00 00 00 00 00 00 00 00 00 00 00 00 00
 
 ### Settings payload (response type `0x06`, 17 bytes)
 
@@ -164,6 +314,84 @@ Setting the interval to one second:
 Note that a **factory reset (`0x3b`) turns the meter's Bluetooth off**, so
 `0x43 00 04 00 00 01 00 00 00 00 00 00 00 00 00 00` has to be sent
 afterwards to get BLE back.
+
+### The timing measurement mode (2026-12-01)
+
+The manual describes a **timing measurement mode**: *"Short press [MAX] to
+enable the timing measurement mode. 'MAX' will appear on the screen,
+indicating that it is in the continuous timing state... Press [MAX] to step
+through MAX/MIN/AVG. **Long press the button to exit the timing measurement
+mode.**"*
+
+In that mode the meter only reports what changes - and a falling value
+changes nothing, so nothing is transmitted.  The mode is a state of the
+meter, not a setting: the settings answer still shows byte 10 = `00`
+after the timing mode was left.  The mode has to be left with the button
+on the meter; there is no command for it.
+
+### The record download does not answer (2026-12-01, open)
+
+The meter answers the record count (`0x33`), but the download (`0x32`) is
+ignored - in every shape of the command that was tried:
+
+```
+32 00 00 00 01     (the command from the capture of 2026-11-28)
+32 00 00 00 02     (two blocks)
+32 00 00 00 3c     (the record count)
+32 00 00 00 01 01  (with a flag byte)
+```
+
+The capture in `tests/capture_records.bin` shows the meter answering the
+command `32 00 00 00 01` with a progress frame, one record block and a
+finished frame - so it worked on 2026-11-28.  It did not work on
+2026-12-01, after the app had sent the factory reset (`0x3b`) several
+times.
+
+What was measured on 2026-12-01:
+
+- the meter answers `0x30`, `0x35`, `0x37` and `0x33` - only `0x32` is
+  ignored,
+- the record count is stuck at 60 and does not grow, not even with the
+  *Device Recording* running (`0x45 01`): the meter stores nothing any
+  more,
+- erasing the records (`0x34`) changed nothing,
+- the `0x42 0x24` "flash read flow" of the Windows app changes nothing.
+
+So the record memory of this meter is in a state where it neither stores
+nor hands out records.  The most likely cause is the factory reset: the
+4439 records of 2026-11-30 were gone after the resets, so the reset does
+**not** keep the stored records - it erases them, and it seems to leave
+the record pointer behind.
+
+The transfer itself is not the problem: the app waits for the **next**
+frame with the full timeout (it used to wait for the whole transfer, which
+timed out in the middle of a download of a meter with thousands of
+records), the blocks that the USB link lost are asked for again - every
+block carries the index it starts at, so a gap is noticed - and the
+questions are asked again while the meter sleeps.
+
+What is still open: why the meter ignores `0x32` on this meter.  The
+manual says the stored data is read with the PC software, so the command
+has to exist.  The "USB communication" entry of the meter's menu was on
+(the USB symbol is on the display).
+
+### The answers are lost in the bursts (2026-12-01)
+
+The USB link drops bytes when the meter sends a lot at once, and a frame
+that follows a lost byte does not survive the checksum.  The frames that
+are lost take the answers with them - the answer to a command is the next
+frame after the loss, and it is gone.
+
+The app saw this on 2026-12-01, 02:30: the meter streamed at 18 Hz, 17
+frames were corrupt, and the answer to the settings read and to the record
+count were both lost:
+
+```
+02:30:57 WARNING the meter did not answer the settings
+02:31:57 ERROR   the download failed: the meter did not answer the command 0x33 within 30.0 s
+```
+
+So every command has to be asked again - the app does that now.
 
 ### The settings answer of the hardware (2026-11-30)
 
@@ -196,17 +424,44 @@ Two of the "unused" fields are not zero.  Offset 1 and the three bytes at
 interval is confirmed at offset 9: it reads back as 1 while the meter was
 set to one second.
 
-### The interval of the value block
+A second reading of the same meter, taken with `tools/spike_read_settings.py`
+after the app had put it into the target state, differs in one byte:
+
+```
+06 01 00 00 01 00 00 00 00 01 00 00 00 00 05 01 00
+```
+
+Byte 16 was `01` before and is `00` now.  What it means is still unknown -
+the recording was started and stopped in between, so it may be the state of
+the *Device Recording*.
+
+### The interval of the value block (confirmed 2026-11-30)
 
 The `0x43` example in this document writes the interval as a uint32 at
-`block[5..9]`, but the byte example puts the value 1 at `block[8]`.  Both
-cannot be true at the same time, and the hardware has to decide.  The
-spike `tools/spike_settings_map.py` writes a distinctive value into one
-block byte at a time and reports which byte of the `0x35` answer changes -
-that byte is the one the written byte belongs to.  Until the spike has run
-against the hardware, the interval is written as a uint32 at `block[5:9]`
-(the interpretation of the byte example) and **read back after every
-write**, so a mismatch is reported instead of silently ignored.
+`block[5..9]`, and the byte example puts the value 1 at `block[8]`.  Both
+are the same block: a uint32 of 1 at `block[5..9]` has its low byte at
+`block[8]`, and every value below 256 gives the same 13 bytes under both
+readings.  So the write is unambiguous for the interval the app uses.
+
+The **read** side was confirmed against the hardware with
+`tools/spike_settings_map.py`: writing the value 2 into `block[8]` of the
+interval setting changed exactly one byte of the `0x35` answer:
+
+```
+=== interval (id 0x0020) ===
+  block[ 8] = 2 -> changed answer bytes [9]
+    answer[ 9]: 0x01 -> 0x02
+```
+
+So the interval is written at `block[8]` (the low byte of the uint32 at
+`block[5..9]`) and it is read at answer byte 9.  The app reads the uint32
+at answer bytes 6..9, which gives the same number: the bytes 6..8 are zero
+in both readings of the layout.
+
+The other settings were not confirmed on the hardware - the link stopped
+passing data in the middle of the spike.  Their offsets come from the table
+above and are consistent with the answer (the field of the answer is one
+byte after its block byte).
 
 ## Stored records
 
@@ -305,9 +560,16 @@ setting is on (settings byte 3). A factory reset turns it off.
 
 The meter can end up showing a clock badge and a difference mode instead of
 live readings, and stop pushing frames. The vendor app recovers with the
-settings reset that keeps the stored records:
+settings reset:
 
-    0x3b      reset the settings (the stored records are NOT touched)
+    0x3b      reset the settings
+
+**The reset erases the stored records.**  The 4439 records that the meter
+had on 2026-11-30 were gone after the app had sent the reset a few times
+(the count was 0 right after a reset on 2026-12-01).  The documentation of
+the Windows app says the reset keeps them - it does not.  On this meter
+the reset also left the record memory behind: afterwards the meter stored
+no new records and ignored the download command (see above).
 
 After the reset the settings come back with HOLD off, difference mode normal,
 measure mode normal and the interval intact; the Bluetooth setting has to be
@@ -346,6 +608,22 @@ turned back on:
     unit325f_protocol.py capture.bin --csv records.csv
     unit325f_ctl.py settings
     unit325f_recover.py
+
+The `tools/` directory holds the spikes that were used against the
+hardware.  They are the evidence behind the sections above:
+
+| file | purpose |
+|---|---|
+| `tools/check_meter.py` | the whole stack in one go: the stream, the checksums, the rate, the samples and one answer |
+| `tools/spike_listen.py` | listen without sending anything - does the link stall on its own? |
+| `tools/spike_latency.py` | how long does the answer of a command take? |
+| `tools/spike_pulse.py` | send the same command over and over - is every command answered? |
+| `tools/spike_order.py` | a command right after the port was opened, and one after the stream has been running |
+| `tools/spike_read_settings.py` | read the settings, whatever it takes, and print them byte by byte |
+| `tools/spike_settings_map.py` | which byte of the value block belongs to which setting |
+| `tools/spike_one.py` | probe one setting and put it back |
+| `tools/spike_open.py` | the ways of opening the port (plain, DTR, DTR pulse) |
+| `tools/spike_diag.py` | the frames and the answers of one port, in one run |
 
 ### Tests
 
