@@ -2,7 +2,10 @@
 
 The meter can end up showing a clock badge and a difference mode instead of
 live readings, and stop pushing measurement frames.  The vendor's own app
-recovers from that with a settings reset that keeps the stored records.
+recovers from that with a settings reset.  The reset erases the stored
+records - it did on 2026-12-01, when the 4439 records of the meter were
+gone after a few resets - so it is only a button, never something the app
+does on its own.
 
 Several settings (HOLD, the difference mode, the measure mode, the unit and
 the mains frequency) have no confirmed setting id, so the factory reset is
@@ -14,7 +17,7 @@ The sequence (USB only - the write commands over BLE are unverified):
     0x30                      device info
     0x31 <6-byte local time>  set the clock
     0x35                      read the settings (the "before" snapshot)
-    0x3b                      reset the settings (the stored records are kept)
+    0x3b                      reset the settings (this erases the stored records)
     0x35                      read the settings again
     0x43 00 20 .. 01 ..       the sampling interval = 1 s
     0x43 00 04 .. 01 ..       the meter's Bluetooth on

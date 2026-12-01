@@ -227,6 +227,94 @@ def test_the_records_are_downloaded():
     assert all(r["checksum_ok"] for r in records)
 
 
+def test_a_block_that_the_link_lost_is_asked_for_again():
+    """The USB link loses bytes in the bursts - a block can be missing."""
+    from ut325f import protocol as proto
+
+    class LossyMeter(SyntheticMeter):
+        """A meter whose first block never survives the checksum."""
+
+        def __init__(self, records=64):
+            super().__init__(records=records)
+            self.lost = False
+
+        def handle(self, payload):
+            frames = super().handle(payload)
+            if payload[0] == proto.CMD_READ_RECORDS and not self.lost:
+                self.lost = True
+                # The first block is dropped on the way to the host.
+                frames = [f for f in frames
+                          if proto.frame_body(f)[0] != proto.RESP_RECORD_BLOCK]
+            return frames
+
+    async def go():
+        meter = LossyMeter()
+        device = await make_device(meter)
+        try:
+            from ut325f.records import RecordDownload
+
+            download = RecordDownload(device)
+            records = await download.run()
+            return records, download
+        finally:
+            await device.stop()
+
+    records, download = run(go())
+    assert len(records) == 64
+    assert download.blocks_done == 2
+    # The block was asked for again.
+    assert [r["block"] for r in records] == [0] * 32 + [1] * 32
+
+
+def test_a_slow_transfer_does_not_time_out():
+    """The timeout is for the next frame, not for the whole transfer.
+
+    The link delivers the record blocks in bursts, so a transfer of many
+    blocks takes longer than the time to wait for one frame.  Every frame
+    that arrives gives the next one the full time again.
+    """
+    from ut325f.link.simulator import SimulatorLink
+
+    class SlowLink(SimulatorLink):
+        """A link whose answers arrive one after the other."""
+
+        async def _write(self, frame):
+            body = proto.frame_body(frame)
+            payloads = self.meter.handle(body)
+
+            async def deliver():
+                for payload in payloads:
+                    await asyncio.sleep(0.1)
+                    self.push_frame(proto.build_frame(payload))
+
+            # The frames arrive after the command was written, so the
+            # transfer really has to wait for them.
+            asyncio.get_running_loop().create_task(deliver())
+
+    async def go():
+        link = SlowLink(SyntheticMeter(records=256))
+        device = Device(link, timeout=0.5)
+        await device.start()
+        try:
+            payload = proto.cmd_read_records_payload(0, 8)
+            frames = []
+            try:
+                async for frame in device.transfer(
+                        payload, (proto.RESP_RECORD_BLOCK,), timeout=0.5):
+                    frames.append(frame)
+            except DeviceTimeout:
+                # The transfer ends when no further block comes.
+                pass
+            return frames
+        finally:
+            await device.stop()
+
+    frames = run(go())
+    # Eight blocks, one every 0.1 s: the whole transfer takes 0.8 s, which
+    # is more than the 0.5 s a frame may take.
+    assert len(frames) == 8
+
+
 def test_the_erase_clears_the_records():
     async def go():
         meter = SyntheticMeter(records=64)
