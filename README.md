@@ -90,6 +90,27 @@ Only read-only commands are sent (`0x30` device info, `0x33` record count,
 `0x32` read records). The CSV has one row per record with the timestamp, the
 four channel temperatures, the thermocouple types and the checksum verdict.
 
+### The report of a recording
+
+Every downloaded recording can be turned into a **report**: one HTML file
+with the plot of the four channels and the table of the records.  It holds
+the plot library and the data, so it opens with a double click - without
+the app, without a network connection and without a second file next to it.
+
+In the web UI, the *Records* tab writes the report next to the other files
+(the download format `HTML`), and every downloaded file gets a link to its
+report:
+
+```
+http://127.0.0.1:8765/api/records/ut325f-20261201-131112.csv/report
+http://127.0.0.1:8765/api/records/ut325f-20261201-131112.csv/report?download=1
+```
+
+The report corrects a wrong year against the time of the file and says so
+in its header, and it breaks the line where the meter was not measuring
+instead of drawing over the hole.  `docs/adr/0006-record-report-html.md`
+tells why it is built the way it is.
+
 ### Controlling the meter
 
 ```bash
@@ -123,7 +144,7 @@ ut325f/
   history.py      the ring buffer of the samples of the last 24 hours
   events.py       the event bus
   link/           the transports: serial, ble, simulator
-  app/            the web layer: config, server, mqtt, logging, static files
+  app/            the web layer: config, server, mqtt, logging, report, static files
 ```
 
 `ut325f.protocol` and everything below it uses the standard library only.
@@ -149,6 +170,7 @@ uv run pytest                        # the whole suite
 python3 tests/test_capture.py        # decode the real capture in tests/
 python3 tests/test_tools.py          # both tools against a simulated meter
 python3 tools/check_ui.py            # the web UI in a real browser
+python3 tools/check_report.py REPORT.html   # a report in a real browser
 python3 tools/test_broker.py         # a tiny MQTT broker for the tests
 ```
 

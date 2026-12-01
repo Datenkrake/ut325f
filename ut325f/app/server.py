@@ -17,7 +17,7 @@ import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from .. import history as history_module
@@ -30,6 +30,7 @@ from ..link.ble_link import find_meter as ble_find_meter
 from ..link.serial_link import SerialLink, resolve_port
 from ..link.simulator import SimulatorLink
 from . import mqtt as mqtt_module
+from . import report as report_module
 from .config import load as load_config
 from .logging_setup import EventLog, RawCapture, SampleLog, setup_logging
 
@@ -876,8 +877,9 @@ def create_app(config=None, runtime=None):
         if runtime.device is None:
             return {"ok": False, "detail": "the meter is not connected"}
         fmt = body.get("format", "csv")
-        if fmt not in ("csv", "json"):
-            return {"ok": False, "detail": "the format must be 'csv' or 'json'"}
+        if fmt not in ("csv", "json", "html"):
+            return {"ok": False,
+                    "detail": "the format must be 'csv', 'json' or 'html'"}
         job = _Job(runtime, fmt, body.get("blocks"))
         runtime.jobs[job.id] = job
         job.start()
@@ -919,6 +921,38 @@ def create_app(config=None, runtime=None):
         if not os.path.isfile(path):
             raise HTTPException(status_code=404, detail="no such file")
         return FileResponse(path, filename=os.path.basename(name))
+
+    @app.get("/api/records/{name}/report")
+    def api_record_report(name: str, download: int = Query(0)):
+        """The report of a downloaded recording, as one HTML file.
+
+        The report is generated on demand, so it always matches the file on
+        disk.  With ``?download=1`` it comes as an attachment.
+
+        The handler is not a coroutine: building the report of a whole
+        meter takes a moment, and the event loop of the app must keep
+        running the link while it happens.
+        """
+        directory = runtime.config.records_dir
+        path = os.path.join(directory, os.path.basename(name))
+        if not os.path.isfile(path):
+            raise HTTPException(status_code=404, detail="no such file")
+        if not path.lower().endswith((".csv", ".json")):
+            raise HTTPException(status_code=404,
+                                detail="there is no report for this file")
+        try:
+            records = report_module.load_records(path)
+            html = report_module.build_report(
+                records, _report_meta(runtime, path, records))
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        headers = {}
+        if download:
+            filename = os.path.basename(name) + ".html"
+            headers["Content-Disposition"] = (
+                'attachment; filename="%s"' % filename.replace('"', ""))
+        return Response(content=html, media_type="text/html; charset=utf-8",
+                        headers=headers)
 
     @app.post("/api/device/records/erase")
     async def api_records_erase(body: dict = None):
@@ -1008,6 +1042,10 @@ class _Job:
             self.path = os.path.join(runtime.config.records_dir, name)
             if self.format == "json":
                 records_module.write_json(self.path, self.download.records)
+            elif self.format == "html":
+                report_module.write_report(
+                    self.path, self.download.records,
+                    _report_meta(runtime, self.path, self.download.records))
             else:
                 records_module.write_csv(self.path, self.download.records)
             self.records = len(self.download.records)
@@ -1027,6 +1065,43 @@ class _Job:
             runtime._log("error", "the download failed: %s" % exc)
         finally:
             self.download = None
+
+
+def _report_meta(runtime, path, records, reference=None):
+    """What the header of the report shows.
+
+    The reference is the time of the file: the year of the records is
+    corrected against it, because the meter keeps the year byte it was
+    given and the app wrote a wrong one for a while.
+    """
+    if reference is None:
+        try:
+            reference = os.path.getmtime(path)
+        except OSError:
+            reference = time.time()
+    state = runtime.device_state()
+    info = state.get("info") or {}
+    settings = state.get("settings") or {}
+    labels = runtime.config.get("channels", "labels") or ["CH1", "CH2", "CH3", "CH4"]
+    firmware = ""
+    if info.get("firmware_major") is not None:
+        firmware = "%s.%s" % (info.get("firmware_major"),
+                              info.get("firmware_minor"))
+    return {
+        "file": os.path.basename(path),
+        "count": len(records),
+        "meter": info.get("name") or "",
+        "firmware": firmware,
+        "labels": labels,
+        "unit": _unit_label(settings.get("unit")),
+        "reference": reference,
+        "max_points": runtime.config.get("record", "max_points", 5000),
+    }
+
+
+def _unit_label(unit):
+    """The unit of the readings as it is written."""
+    return {"C": "°C", "F": "°F", "K": "K"}.get(unit, unit or "°C")
 
 
 def _pair_device(address):

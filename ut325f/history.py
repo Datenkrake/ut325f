@@ -6,7 +6,8 @@ the server decimates the series down to a couple of thousand points per
 series before they go to the browser.
 
 The decimation keeps the extremes of every bucket: a short spike between two
-samples would otherwise disappear.
+samples would otherwise disappear.  It is the same decimation the report of
+a recording uses (`ut325f/app/report.py`), so both draw the same spikes.
 """
 
 import time
@@ -71,7 +72,9 @@ class History:
 
         if count > max_points:
             buckets = max(1, max_points // 4)
-            times, channels, aux = _decimate(times, channels, aux, buckets)
+            times, series, _indices = decimate_series(times, channels + [aux],
+                                                      buckets)
+            channels, aux = series[:4], series[4]
 
         return {
             "t": times,
@@ -89,11 +92,16 @@ class History:
         return self._samples[-1] if self._samples else None
 
 
-def _decimate(times, channels, aux, buckets):
+def decimate_series(times, series, buckets):
     """Reduce the series to ``buckets`` buckets.
 
-    Every bucket contributes its first and its last point plus the extreme
-    of each series, so a spike stays visible.  The result is sorted by time.
+    ``series`` is a list of sequences that are as long as ``times``.  Every
+    bucket contributes its first and its last point plus the extreme of
+    every series, so a spike stays visible.  The result is sorted by time.
+
+    Returns the reduced times, the reduced series and the indices of the
+    kept points - the indices tell which of the original points are in the
+    result, which is what the report needs to keep the gaps of a recording.
     """
     count = len(times)
     if count == 0 or buckets <= 0:
@@ -111,18 +119,21 @@ def _decimate(times, channels, aux, buckets):
         if not bucket_times:
             continue
         picks = {0, len(bucket_times) - 1}
-        for series in list(channels) + [aux]:
-            values = series[start:stop]
-            if not values:
+        for values in series:
+            values = values[start:stop]
+            # A value that is not a number does not take part in the
+            # extremes - it must not decide where the spike is.
+            numbers = [(offset, value) for offset, value in enumerate(values)
+                       if value is not None]
+            if not numbers:
                 continue
-            low = min(range(len(values)), key=lambda i: values[i])
-            high = max(range(len(values)), key=lambda i: values[i])
+            low = min(numbers, key=lambda item: item[1])[0]
+            high = max(numbers, key=lambda item: item[1])[0]
             picks.add(low)
             picks.add(high)
         for offset in sorted(picks):
             kept.append(start + offset)
 
     kept_times = [times[i] for i in kept]
-    kept_channels = [[series[i] for i in kept] for series in channels]
-    kept_aux = [aux[i] for i in kept]
-    return kept_times, kept_channels, kept_aux
+    kept_series = [[values[i] for i in kept] for values in series]
+    return kept_times, kept_series, kept

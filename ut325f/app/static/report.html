@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}</title>
+<style>
+{{UPLOT_CSS}}
+</style>
+<style>
+{{REPORT_CSS}}
+</style>
+</head>
+<body>
+
+<header id="report-header">
+{{HEADER}}
+</header>
+
+<main>
+  <section id="graph-section">
+    <div id="graph-toolbar">
+      <div class="group" id="series-toggles"></div>
+      <div class="group">
+        <button id="btn-auto-y" class="btn small active">Auto Y</button>
+        <button id="btn-reset-zoom" class="btn small">Reset zoom</button>
+      </div>
+      <span class="group hint">drag on the time axis to zoom, wheel to zoom,
+        double click to reset</span>
+    </div>
+    <div id="graph"></div>
+    <div id="graph-readout">move the pointer over the graph for the values</div>
+  </section>
+
+  <section id="table-section">
+    <h2>The records</h2>
+    <div id="table-toolbar">
+      <button id="btn-prev-page" class="btn small">&larr; previous</button>
+      <span id="page-info" class="page-info"></span>
+      <button id="btn-next-page" class="btn small">next &rarr;</button>
+    </div>
+    <table id="records">
+      <thead><tr id="record-head"></tr></thead>
+      <tbody id="record-body"></tbody>
+    </table>
+  </section>
+</main>
+
+<script>
+{{UPLOT_LICENSE}}
+{{UPLOT_JS}}
+</script>
+<script type="application/json" id="report-data">{{DATA}}</script>
+<script>
+{{REPORT_JS}}
+</script>
+</body>
+</html>

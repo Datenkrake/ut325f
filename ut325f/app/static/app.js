@@ -763,6 +763,25 @@ async function loadRecordFiles() {
       size.style.color = '#8b93a1';
       li.appendChild(link);
       li.appendChild(size);
+      // The report of a recording is generated on demand: the link opens
+      // it in a new tab, the second one downloads it as a file.
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.csv') || lower.endsWith('.json')) {
+        const view = document.createElement('a');
+        view.href = '/api/records/' + encodeURIComponent(file.name) + '/report';
+        view.textContent = 'HTML';
+        view.target = '_blank';
+        view.style.color = '#4ec9a0';
+        view.style.marginLeft = '.6rem';
+        const save = document.createElement('a');
+        save.href = '/api/records/' + encodeURIComponent(file.name)
+          + '/report?download=1';
+        save.textContent = 'HTML ↓';
+        save.style.color = '#4ec9a0';
+        save.style.marginLeft = '.4rem';
+        li.appendChild(view);
+        li.appendChild(save);
+      }
       list.appendChild(li);
     });
   } catch (err) { /* the banner shows it */ }

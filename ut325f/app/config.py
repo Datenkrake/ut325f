@@ -44,6 +44,11 @@ DEFAULTS = {
         "retention_hours": 24,
         "max_points": 2000,
     },
+    "record": {
+        # The biggest number of points the chart of a report holds.  The
+        # table of the report keeps every record.
+        "max_points": 5000,
+    },
     "mqtt": {
         "enabled": False,
         "host": "localhost",

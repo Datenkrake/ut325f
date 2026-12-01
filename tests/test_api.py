@@ -151,6 +151,100 @@ def test_an_unknown_job_is_a_404(client):
     assert client.get("/api/jobs/nope").status_code == 404
 
 
+def test_the_report_of_a_recording_is_served(client):
+    """The report of a downloaded recording is one HTML file."""
+    body = client.post("/api/device/records/download", json={"format": "csv"}).json()
+    job_id = body["data"]["id"]
+
+    import time
+
+    for _ in range(100):
+        job = client.get("/api/jobs/%s" % job_id).json()
+        if job["state"] != "running":
+            break
+        time.sleep(0.05)
+    assert job["state"] == "done", job
+
+    files = client.get("/api/records").json()
+    name = files["files"][0]["name"]
+    response = client.get("/api/records/%s/report" % name)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+    assert "<html" in response.text
+    assert "uPlot" in response.text
+    # The report is a file of its own when it is downloaded.
+    response = client.get("/api/records/%s/report?download=1" % name)
+    assert response.status_code == 200
+    assert "attachment" in response.headers["content-disposition"]
+    assert name + ".html" in response.headers["content-disposition"]
+
+
+def test_the_report_of_a_json_recording_is_served(client):
+    """The JSON files can be reported as well."""
+    body = client.post("/api/device/records/download",
+                       json={"format": "json"}).json()
+    job_id = body["data"]["id"]
+
+    import time
+
+    for _ in range(100):
+        job = client.get("/api/jobs/%s" % job_id).json()
+        if job["state"] != "running":
+            break
+        time.sleep(0.05)
+    assert job["state"] == "done", job
+
+    files = client.get("/api/records").json()
+    name = files["files"][0]["name"]
+    assert name.endswith(".json")
+    response = client.get("/api/records/%s/report" % name)
+    assert response.status_code == 200
+    assert "<html" in response.text
+
+
+def test_the_report_of_a_missing_file_is_a_404(client):
+    assert client.get("/api/records/nope.csv/report").status_code == 404
+
+
+def test_the_report_of_a_file_outside_the_records_is_a_404(client):
+    """A name that tries to leave the records directory gets nothing."""
+    response = client.get("/api/records/..%2F..%2Fetc%2Fpasswd/report")
+    assert response.status_code == 404
+
+
+def test_the_records_can_be_downloaded_as_html(client):
+    """The download writes an HTML file with the same name pattern."""
+    body = client.post("/api/device/records/download",
+                       json={"format": "html"}).json()
+    assert body["ok"] is True
+    job_id = body["data"]["id"]
+
+    import time
+
+    for _ in range(100):
+        job = client.get("/api/jobs/%s" % job_id).json()
+        if job["state"] != "running":
+            break
+        time.sleep(0.05)
+    assert job["state"] == "done", job
+    assert job["records"] == 64
+    assert job["path"].endswith(".html")
+
+    files = client.get("/api/records").json()
+    name = files["files"][0]["name"]
+    assert name.endswith(".html")
+    response = client.get("/api/records/%s" % name)
+    assert response.status_code == 200
+    assert "<html" in response.text
+
+
+def test_an_unknown_download_format_is_refused(client):
+    body = client.post("/api/device/records/download",
+                       json={"format": "pdf"}).json()
+    assert body["ok"] is False
+    assert "html" in body["detail"]
+
+
 def test_a_meter_that_answers_no_download_fails_the_job(config, monkeypatch):
     """A download that gets nothing is an error and writes no file.
 

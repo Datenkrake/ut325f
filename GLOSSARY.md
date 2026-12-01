@@ -41,6 +41,21 @@ stores one *Stored record* per sample.  Up to 80000 records fit into it.
 One 32-byte record from the *Device Recording*: the timestamp, the four
 channel values, the thermocouple types and a checksum.
 
+## Report
+
+The document of a download: one HTML file with the plot of the four
+channels and the table of the *Stored records*.  It holds the plot library
+and the data, so it opens without the app and without a network connection.
+
+The report says in its header what it had to correct - a wrong year, a
+hole in the recording - so the numbers in it can be trusted as far as they
+are explained.
+
+## Gap
+
+A time in a download in which the meter was not measuring.  The report
+breaks the line there instead of drawing it over the hole.
+
 ## App Log
 
 The files this app writes, not the meter's memory:
