@@ -197,10 +197,13 @@ def cmd_read_records_payload(start_block, block_count):
 def cmd_set_rtc_payload(year, month, day, hour, minute, second):
     """Payload for command 0x31 (set the device clock); year is a full year.
 
-    The app encodes the year as (year - 2000) plus 0x30, so 2026 becomes
-    26 + 0x30 = 0x4a.
+    The year is the offset from 2000 - the same convention the record's
+    year byte uses, so 2026 becomes 26 (0x1a).  The meter keeps the byte
+    it is given: the capture of 2026-11-28 carries 0x1a for the year 2026,
+    and the byte 0x4a that the app wrote in 2026 came back unchanged in
+    the records of 2026-12-01.
     """
-    return struct.pack(">BBBBBBB", CMD_SET_RTC, (year - 2000) + 0x30, month, day,
+    return struct.pack(">BBBBBBB", CMD_SET_RTC, year - 2000, month, day,
                        hour, minute, second)
 
 

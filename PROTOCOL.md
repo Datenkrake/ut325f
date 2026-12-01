@@ -251,7 +251,7 @@ Commands found in the Windows app; `0x30`, `0x32`, `0x33`, `0x35`, `0x3b`,
 | command | arguments | answer | meaning |
 |---|---|---|---|
 | `0x30` | none | type `0x00` | device info: 20-byte name, firmware major, firmware minor |
-| `0x31` | 6 bytes: year-2000+0x30, month, day, hour, minute, second | | set the device clock |
+| `0x31` | 6 bytes: year-2000, month, day, hour, minute, second | | set the device clock |
 | `0x32` | start block, block count (uint16 BE each) | type `0x02` | **read stored records** |
 | `0x33` | none | type `0x05` | number of stored records (uint32 BE) |
 | `0x34` | none | | **erase all stored records** - destructive |
@@ -265,6 +265,24 @@ Commands found in the Windows app; `0x30`, `0x32`, `0x33`, `0x35`, `0x3b`,
 
 The vendor app opens the port with `0x30`, `0x31`, `0x35`, `0x37` in that
 order.
+
+### The year byte (command `0x31`)
+
+The year of the set-clock command is the **offset from 2000**, exactly like
+the year byte of a stored record: 2026 is sent as `0x1a` (26).
+
+The meter **keeps the byte it is given** - it does not convert it.  Two
+captures prove it:
+
+- 2026-11-28: the clock was set with the byte `0x1a`, and the records the
+  meter stored that day carry `0x1a` in the year byte (offset 10) as well.
+- 2026-12-01: the app wrote the byte `0x4a` (74, the assumption that the
+  meter wanted `year - 2000 + 0x30`), and every record the meter stored
+  carries `0x4a` unchanged - the meter did not turn it into 26.
+
+So the two tables - the command `0x31` above and the record layout below -
+use the same convention, and the decoder reads the record byte as
+`year = byte + 2000`.
 
 ### Setting ids (command `0x43`)
 
@@ -575,6 +593,12 @@ Checked against the capture of 2026-11-28 (block 0): all 32 record
 checksums correct, timestamps one second apart from 15:45:27 to 15:45:58,
 channels 1-2 ramping 50.1 → 65.7 °C while channels 3-4 stayed constant,
 all four channels type K.
+
+The record carries the **same year byte the clock was set with** - the
+meter stores it verbatim, it does not convert it (see *The year byte*
+above).  The capture of 2026-12-01 therefore holds the byte `0x4a` in every
+record, which decodes to the year 2074; the byte was wrong because the app
+wrote it wrong, and the meter only repeated the mistake faithfully.
 
 ## BLE
 

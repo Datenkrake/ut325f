@@ -156,9 +156,18 @@ def test_cmd_set_interval_payload():
 
 
 def test_cmd_set_rtc_payload():
-    # The year is encoded as (year - 2000) + 0x30.
+    # The year is encoded as (year - 2000), the same convention the record's
+    # year byte uses; the meter keeps the byte it is given.
     payload = proto.cmd_set_rtc_payload(2026, 11, 28, 15, 45, 27)
-    assert payload == bytes([proto.CMD_SET_RTC, 0x4A, 11, 28, 15, 45, 27])
+    assert payload == bytes([proto.CMD_SET_RTC, 0x1A, 11, 28, 15, 45, 27])
+
+
+def test_the_clock_and_the_record_use_the_same_year_byte():
+    """The year byte of the set-clock command is the record's year byte."""
+    payload = proto.cmd_set_rtc_payload(2026, 11, 28, 15, 45, 27)
+    record = bytearray(32)
+    record[10:16] = payload[1:]
+    assert proto.decode_record(bytes(record))["year"] == 2026
 
 
 def test_cmd_recording_payload():
