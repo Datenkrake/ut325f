@@ -18,6 +18,9 @@
   <span id="link-age">no frame yet</span>
   <span class="sep">|</span>
   <span id="link-rate">-</span>
+  <span class="sep">|</span>
+  <span id="link-degraded" class="pill off hidden">degraded</span>
+  <span id="link-bad-frames" class="pill hidden">0 corrupt frames</span>
   <span class="grow"></span>
   <button id="btn-usb" class="btn">Use USB</button>
   <button id="btn-ble" class="btn">Use Bluetooth</button>
@@ -97,6 +100,8 @@
             <td>the meter keeps the reading</td></tr>
         <tr><th>Bluetooth</th><td><input type="checkbox" id="set-ble"></td>
             <td>the meter's own Bluetooth</td></tr>
+        <tr><th>Auto power off</th><td><input type="checkbox" id="set-poweroff"></td>
+            <td>the meter switches itself off - keep it off while it is measured</td></tr>
         <tr><th>Sampling interval</th><td>
             <input type="number" id="set-interval" min="1" max="255" value="1"> s</td>
             <td>how often the meter stores a record</td></tr>
@@ -113,7 +118,6 @@
         <tr><th>Measure mode</th><td id="ro-measure">-</td></tr>
         <tr><th>Difference mode</th><td id="ro-difference">-</td></tr>
         <tr><th>Mains frequency</th><td id="ro-mains">-</td></tr>
-        <tr><th>Auto power off</th><td id="ro-poweroff">-</td></tr>
       </table>
       <h3>Reset to the known state</h3>
       <p class="hint">The meter is reset to the factory settings (the stored

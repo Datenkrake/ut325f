@@ -69,8 +69,12 @@ CMD_SET_CHANNEL = 0x44          # 44 <bitmask:uint16 BE> <8 byte block>
 CMD_RECORDING = 0x45            # 45 01 = start recording, 45 00 = stop recording
 
 #: setting ids for the 0x43 command
+#: The ids are bit flags, one per byte of the value block: 0x0001 is the
+#: first byte, 0x0002 the second and so on - the interval takes 0x0020 for
+#: its four bytes.
 SETTING_HOLD = 0x0002
 SETTING_BLE = 0x0004
+SETTING_AUTO_POWER_OFF = 0x0008
 SETTING_INTERVAL = 0x0020       # value = seconds, uint32 BE at block[5:9]
 SETTING_MEASURE_MODE = 0x0040
 SETTING_UNIT = 0x0080

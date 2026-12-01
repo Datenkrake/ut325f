@@ -123,6 +123,25 @@ class Device:
         while True:
             yield await self._samples.get()
 
+    async def wait_for_frames(self, timeout=2.0, fresh=2.0):
+        """Wait until the link is delivering frames.
+
+        The USB link stalls now and then, and a command that is sent during
+        a stall is lost - the meter simply does not see it.  The meter
+        pushes its measurement frames all the time, so a frame that arrived
+        a moment ago means the link is awake and the command has a chance.
+
+        Returns True when the link is awake.
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            age = self.link.age()
+            if age is not None and age <= fresh:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            await asyncio.sleep(0.1)
+
     def _emit(self, kind, data):
         if self.on_event is not None:
             self.on_event(kind, data)
@@ -154,7 +173,8 @@ class Device:
                     return await asyncio.wait_for(waiter.queue.get(), timeout)
                 except TimeoutError:
                     raise DeviceTimeout(
-                        "the meter did not answer within %.1f s" % timeout) from None
+                        "the meter did not answer the command 0x%02x within %.1f s"
+                        % (payload[0], timeout)) from None
         finally:
             self.remove_waiter(waiter)
 
@@ -163,12 +183,74 @@ class Device:
         async with self._wire:
             await self.link.write(payload)
 
+    async def exchange(self, sends, wants, timeout=None):
+        """Send commands and wait for their answers.
+
+        ``sends`` is a list of payloads and ``wants`` the response types
+        the answers have to have, in the order the caller expects them.
+        The answers are matched by their **type**: the meter answers a
+        command when the next burst of the measurement stream arrives, so
+        everything is sent at once and one burst is enough for all of it.
+
+        An answer that did not arrive is ``None``.
+        """
+        timeout = self.timeout if timeout is None else timeout
+        waiters = {}
+        for want in wants:
+            waiters.setdefault(want, Waiter([want]))
+        try:
+            for waiter in waiters.values():
+                self.add_waiter(waiter)
+            async with self._wire:
+                for payload in sends:
+                    await self.link.write(payload)
+                deadline = time.monotonic() + timeout
+                answers = []
+                for want in wants:
+                    waiter = waiters[want]
+                    remaining = max(0.0, deadline - time.monotonic())
+                    frame = None
+                    if remaining > 0:
+                        try:
+                            frame = await asyncio.wait_for(waiter.queue.get(),
+                                                           remaining)
+                        except TimeoutError:
+                            frame = None
+                    if frame is None:
+                        # The answer may have arrived while another one was
+                        # being waited for.
+                        try:
+                            frame = waiter.queue.get_nowait()
+                        except asyncio.QueueEmpty:
+                            frame = None
+                    answers.append(frame)
+                return answers
+        finally:
+            for waiter in waiters.values():
+                self.remove_waiter(waiter)
+
+    async def request_many(self, requests, timeout=None):
+        """Send several commands and wait for their answers.
+
+        ``requests`` is a list of ``(payload, response type)`` pairs.  The
+        answers come back in the order of the requests; an answer that did
+        not arrive is ``None``.
+        """
+        sends = [payload for payload, _want in requests]
+        wants = [want for _payload, want in requests]
+        return await self.exchange(sends, wants, timeout=timeout)
+
     async def transfer(self, payload, types, timeout=5.0):
         """Send a command and collect the frames of a transfer.
 
         The wire is held for the whole transfer, so nothing else can be sent
         in between.  The frames are yielded as they arrive; the caller
         decides when the transfer is over.
+
+        ``timeout`` is the time to wait for the **next** frame.  A transfer
+        of many blocks comes in bursts, and every frame that arrives gives
+        the next one the full time again - otherwise the download of a
+        meter with thousands of records would time out in the middle.
         """
         waiter = Waiter(types)
         self.add_waiter(waiter)
@@ -184,6 +266,8 @@ class Device:
                         frame = await asyncio.wait_for(waiter.queue.get(), remaining)
                     except TimeoutError:
                         raise DeviceTimeout("the transfer timed out") from None
+                    # The next frame gets the full time again.
+                    deadline = time.monotonic() + timeout
                     yield frame
         finally:
             self.remove_waiter(waiter)
@@ -206,27 +290,53 @@ class Device:
         self._unit = settings_module.unit_name(self._settings.unit)
         return self._settings
 
+    async def read_state(self, timeout=None):
+        """Read the device info, the settings and the record count.
 
-    async def write_setting(self, field, value, timeout=None):
-        """Write one setting and read it back.
+        The three commands are sent together: the meter answers a command
+        when the next burst of the measurement stream arrives, so one burst
+        is enough for all of them.  A part that was not answered is
+        ``None``.
+        """
+        requests = [
+            (bytes([protocol.CMD_DEVICE_INFO]), protocol.RESP_DEVICE_INFO),
+            (bytes([protocol.CMD_READ_SETTING]), protocol.RESP_SETTING),
+            (bytes([protocol.CMD_GET_RECORD_COUNT]), protocol.RESP_RECORD_COUNT),
+        ]
+        answers = await self.request_many(requests, timeout=timeout)
+        info = settings = count = None
+        if answers[0] is not None:
+            name, major, minor = protocol.decode_device_info(answers[0].body)
+            info = {"name": name, "firmware_major": major,
+                    "firmware_minor": minor}
+            self._info = info
+        if answers[1] is not None:
+            settings = settings_module.Settings.decode(answers[1].body)
+            self._settings = settings
+            self._unit = settings_module.unit_name(settings.unit)
+        if answers[2] is not None:
+            count = protocol.decode_record_count(answers[2].body)
+        return info, settings, count
 
-        The read back is what makes the write trustworthy: the layout of the
-        value block is only partly confirmed, and a write to the wrong offset
-        would leave the meter in a strange state.
+    async def write_setting(self, field, value, timeout=None, verify=True):
+        """Write one setting.
 
         The write goes out even when the current settings are unknown - the
         value block only carries the field that is written, so the settings
         do not have to be read first.  That matters on a meter that does not
         answer: the write is the only way to change anything.
+
+        With ``verify=True`` the settings are read back and the write is
+        checked - that is what makes it trustworthy, because the layout of
+        the value block is only partly confirmed and a write to the wrong
+        offset would leave the meter in a strange state.  The read back
+        waits for the next burst of the stream, so it is slow; the app
+        verifies the whole target state with one read instead.
         """
-        current = self._settings
-        if current is None:
-            try:
-                current = await self.read_settings(timeout=timeout)
-            except DeviceError:
-                current = settings_module.Settings()
-        payload = current.payload_for(field, value)
+        payload = settings_module.Settings().payload_for(field, value)
         await self.send(payload)
+        if not verify:
+            return None
         await asyncio.sleep(0.2)
         updated = await self.read_settings(timeout=timeout)
         if updated.get(field) != value:
@@ -234,6 +344,16 @@ class Device:
                 "the meter did not take the new %s (wanted %r, it still has %r)"
                 % (field, value, updated.get(field)))
         return updated
+
+    async def send_setting(self, field, value):
+        """Write one setting without waiting for an answer.
+
+        This is the blind path: the write goes out and nothing is read back,
+        so it also works on a meter that does not answer at all.  Whether the
+        meter took it is unknown - the caller has to find out later.
+        """
+        payload = settings_module.Settings().payload_for(field, value)
+        await self.send(payload)
 
     async def set_interval(self, seconds, timeout=None):
         """Set the storage/sampling interval in seconds."""
@@ -251,6 +371,15 @@ class Device:
     async def set_bluetooth(self, on, timeout=None):
         """Turn the meter's Bluetooth on or off."""
         return await self.write_setting("bluetooth", 1 if on else 0,
+                                         timeout=timeout)
+
+    async def set_auto_power_off(self, on, timeout=None):
+        """Turn the meter's own auto power off on or off.
+
+        With it on, the meter switches itself off after a while - and with
+        the meter off, the USB link stops passing data.
+        """
+        return await self.write_setting("auto_power_off", 1 if on else 0,
                                          timeout=timeout)
 
     async def set_clock(self, when=None):
@@ -275,10 +404,10 @@ class Device:
         """Whether the device recording was started by this app."""
         return self._recording
 
-    async def record_count(self):
+    async def record_count(self, timeout=None):
         """The number of stored records."""
         frame = await self.request(bytes([protocol.CMD_GET_RECORD_COUNT]),
-                                   protocol.RESP_RECORD_COUNT)
+                                   protocol.RESP_RECORD_COUNT, timeout=timeout)
         return protocol.decode_record_count(frame.body)
 
     async def erase_records(self):

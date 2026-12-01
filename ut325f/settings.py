@@ -36,9 +36,19 @@ A field's read offset is its write offset plus one, and the interval is a
 uint32 in both.  The setting id selects *which* field a write addresses; the
 block carries the value.
 
-Only the settings with a confirmed id are writable.  Measure mode and
-difference mode have no confirmed id, and the auto power off has neither an
-id nor a write offset - they are read only.
+The setting ids are **bit flags, one per byte of the value block**: the
+first byte is 0x0001, the second 0x0002 (HOLD), the third 0x0004
+(Bluetooth), the fourth 0x0008 (the auto power off), the fifth 0x0010 and
+the interval takes 0x0020 for its four bytes.  Every id that was confirmed
+against the hardware fits that pattern.
+
+The hardware has the interval of the answer in the byte 9 - the bytes 6..8
+are zero - so the uint32 that is read there gives the same number as the
+single byte would.  The uint32 is read because it is the reading that also
+holds for an interval of more than 255 seconds.
+
+Only the settings with a confirmed id are writable.  The measure mode and
+the difference mode have no confirmed id - they are read only.
 """
 
 import struct
@@ -50,11 +60,12 @@ FIELDS = ("hold", "bluetooth", "auto_power_off", "interval",
           "measure_mode", "unit", "difference_mode", "mains_frequency")
 
 #: The offset of every field in the settings payload (the answer of 0x35).
+#: The interval is a uint32, so its offset is the first of the four bytes.
 PAYLOAD_OFFSETS = {
     "hold": 2,
     "bluetooth": 3,
     "auto_power_off": 4,
-    "interval": 9,
+    "interval": 6,
     "measure_mode": 10,
     "unit": 11,
     "difference_mode": 12,
@@ -80,6 +91,7 @@ FIELD_WIDTHS = {"interval": 4}
 SETTING_IDS = {
     "hold": protocol.SETTING_HOLD,
     "bluetooth": protocol.SETTING_BLE,
+    "auto_power_off": protocol.SETTING_AUTO_POWER_OFF,
     "interval": protocol.SETTING_INTERVAL,
     "unit": protocol.SETTING_UNIT,
     "mains_frequency": protocol.SETTING_MAINS,
@@ -87,7 +99,7 @@ SETTING_IDS = {
 
 #: The measure mode and the difference mode have no confirmed id, so they
 #: cannot be written - the factory reset is the only way to change them.
-READ_ONLY_FIELDS = ("measure_mode", "difference_mode", "auto_power_off")
+READ_ONLY_FIELDS = ("measure_mode", "difference_mode")
 
 #: The temperature units of the meter.
 UNITS = {0: "C", 1: "F", 2: "K"}
@@ -155,7 +167,7 @@ class Settings:
             hold=payload[PAYLOAD_OFFSETS["hold"]],
             bluetooth=payload[PAYLOAD_OFFSETS["bluetooth"]],
             auto_power_off=payload[PAYLOAD_OFFSETS["auto_power_off"]],
-            interval=struct.unpack_from(">I", payload, PAYLOAD_OFFSETS["interval"] - 3)[0],
+            interval=struct.unpack_from(">I", payload, PAYLOAD_OFFSETS["interval"])[0],
             measure_mode=payload[PAYLOAD_OFFSETS["measure_mode"]],
             unit=payload[PAYLOAD_OFFSETS["unit"]],
             difference_mode=payload[PAYLOAD_OFFSETS["difference_mode"]],

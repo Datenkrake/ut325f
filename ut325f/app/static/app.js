@@ -277,6 +277,16 @@ function applyLink(link) {
   $('link-rate').textContent = link.rate_hz
     ? link.rate_hz.toFixed(2) + ' Hz' : '';
 
+  // The frames the link had to drop - a number that grows means the USB
+  // link is losing bytes.
+  const bad = $('link-bad-frames');
+  if (link.bad_frames) {
+    bad.textContent = link.bad_frames + ' corrupt frame(s)';
+    bad.classList.remove('hidden');
+  } else {
+    bad.classList.add('hidden');
+  }
+
   const ble = link.transport === 'ble';
   const warning = $('control-warning');
   if (ble) {
@@ -290,8 +300,10 @@ function applyLink(link) {
     + '#tabs [data-page="records"] .btn')
     .forEach((btn) => { btn.disabled = ble; });
 
-  // A stale link needs an explanation: the meter is quiet, and there are
-  // two known reasons for it.
+  // A quiet link needs an explanation.  The meter only sends a frame when
+  // the measurement changes, so a steady reading is quiet for a while -
+  // that is normal.  A link that stays quiet and does not answer the
+  // commands is the broken one.
   const stale = link.state === 'stale' || link.state === 'error';
   const hint = $('stale-hint');
   if (stale) {
@@ -300,10 +312,13 @@ function applyLink(link) {
         + (link.error || 'unknown reason')
         + ' - unplug the meter and plug it in again, or switch the transport.';
     } else if (link.transport === 'usb') {
-      $('stale-text').textContent = 'The meter shows readings, but nothing comes '
-        + 'through the USB cable. The CH340 in the meter stops passing data '
-        + 'after a while - unplug the USB cable and plug it in again, that '
-        + 'always fixes it. The reset below is the other way out.';
+      $('stale-text').textContent = 'The meter is not sending frames. It only '
+        + 'sends them when the measurement changes, so a steady reading is '
+        + 'quiet for a while - touch the probe and the readings come back. '
+        + 'If the meter has switched itself off (the auto power off after ten '
+        + 'minutes without a button press), switch it on and unplug the USB '
+        + 'cable: the CH340 in the meter stops passing data when the meter '
+        + 'is off. The reset below is the other way out.';
     } else {
       $('stale-text').textContent = 'The meter is not sending frames over '
         + 'Bluetooth. It may be out of range or asleep - the reset below is '
@@ -317,17 +332,39 @@ function applyLink(link) {
 
 function applyDevice(device) {
   if (!device) return;
+
+  // The meter does not answer: the readings still come in, but the state of
+  // the meter is unknown.
+  const degraded = $('link-degraded');
+  if (device.degraded) {
+    degraded.textContent = 'degraded: '
+      + (device.degraded_reason || 'the meter does not answer');
+    degraded.classList.remove('hidden');
+  } else {
+    degraded.classList.add('hidden');
+  }
+
   const settings = device.settings;
   if (settings) {
     $('set-hold').checked = settings.hold;
     $('set-ble').checked = settings.bluetooth;
+    $('set-poweroff').checked = settings.auto_power_off;
     $('set-interval').value = settings.interval;
     $('set-unit').value = settings.unit;
     $('ro-measure').textContent = settings.measure_mode_name;
     $('ro-difference').textContent = settings.difference_mode_name;
     $('ro-mains').textContent = settings.mains_frequency_name;
-    $('ro-poweroff').textContent = settings.auto_power_off ? 'on' : 'off';
     state.unit = settings.unit;
+  } else {
+    // The settings are unknown - a stale value would be a lie.
+    $('set-hold').checked = false;
+    $('set-ble').checked = false;
+    $('set-poweroff').checked = false;
+    $('set-interval').value = '';
+    $('set-unit').value = 'C';
+    $('ro-measure').textContent = 'unknown';
+    $('ro-difference').textContent = 'unknown';
+    $('ro-mains').textContent = 'unknown';
   }
   const record = $('record-state');
   if (device.recording) {
@@ -488,6 +525,7 @@ function wireUp() {
     const body = {
       hold: $('set-hold').checked,
       bluetooth: $('set-ble').checked,
+      auto_power_off: $('set-poweroff').checked,
       interval: Number($('set-interval').value),
       unit: $('set-unit').value,
     };

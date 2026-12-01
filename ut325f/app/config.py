@@ -27,7 +27,18 @@ DEFAULTS = {
         # The address of the meter over Bluetooth.  Every unit has its own,
         # so it is looked up by the name of the meter when it is empty.
         "ble_address": "",
+        # Put the meter into the writable target state when the link comes
+        # up: the interval of one second, degrees Celsius, HOLD off and the
+        # device recording running.
+        "enforce_state": True,
+        # Set the clock of the meter when the link comes up.
         "sync_clock": True,
+        # How often the app tries again when the meter does not answer.
+        "retry_seconds": 30,
+        # How long a command waits for the meter.  The meter answers a
+        # command when the next burst of the measurement stream arrives,
+        # and that can take a while - so the wait is generous.
+        "command_timeout": 30.0,
     },
     "history": {
         "retention_hours": 24,

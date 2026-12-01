@@ -90,12 +90,15 @@ class SyntheticMeter:
         """Apply a 0x43 write to the settings.
 
         The block layout follows the hardware: HOLD is block[1], Bluetooth
-        block[2] and the interval a uint32 at block[5:9].
+        block[2], the auto power off block[3] and the interval a uint32 at
+        block[5:9].
         """
         if setting_id == protocol.SETTING_HOLD:
             self.settings["hold"] = block[1]
         elif setting_id == protocol.SETTING_BLE:
             self.settings["bluetooth"] = block[2]
+        elif setting_id == protocol.SETTING_AUTO_POWER_OFF:
+            self.settings["auto_power_off"] = block[3]
         elif setting_id == protocol.SETTING_INTERVAL:
             self.settings["interval"] = struct.unpack_from(">I", block, 5)[0]
         elif setting_id == protocol.SETTING_UNIT:

@@ -40,6 +40,19 @@ The browser shows the four channels, a graph of the last hours, the
 settings of the meter, the stored records, the MQTT state and the event
 log.  The API is documented at `/api/docs`.
 
+### The state of the meter
+
+When the link comes up, the app puts the meter into the state the readings
+make sense in: the sampling interval of one second, degrees Celsius, HOLD
+off and the device recording running.  Only the settings with a confirmed id
+are written - the app never resets the meter by itself; the factory reset
+stays a button.
+
+The meter does not always answer.  When it does not, the app keeps the
+readings coming in, marks the settings as *unknown* (instead of showing a
+stale value) and retries in the background until the meter talks again.  The
+UI shows a `degraded` flag next to the link state.
+
 ## The command line tools
 
 The scripts are thin wrappers around the `ut325f` package and work with a
@@ -103,6 +116,7 @@ ut325f/
   device.py       the meter as an object with named operations
   records.py      the stored records: the count, the download, the erase
   recovery.py     the reset to the known state
+  target.py       the target state the app writes when the link comes up
   history.py      the ring buffer of the samples of the last 24 hours
   events.py       the event bus
   link/           the transports: serial, ble, simulator
@@ -134,6 +148,10 @@ python3 tests/test_tools.py          # both tools against a simulated meter
 python3 tools/check_ui.py            # the web UI in a real browser
 python3 tools/test_broker.py         # a tiny MQTT broker for the tests
 ```
+
+`tools/` also holds the spikes that were used against the hardware - the
+scripts that measured the USB link, the delay of the answers and the layout
+of the settings.  `PROTOCOL.md` names them and what they showed.
 
 The vendor's Windows app (`UT325F release.exe`) is in `UT325F/`; it was used
 as the reference for the protocol.  The file is not in git - it is 16 MB of
