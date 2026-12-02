@@ -122,7 +122,11 @@ class Device:
             unit=self._unit,
         )
         if self.on_sample is not None:
-            self.on_sample(sample)
+            # A consumer that fails must not stop the frames for everyone.
+            try:
+                self.on_sample(sample)
+            except Exception:
+                LOG.exception("the sample consumer failed")
 
     # -- the wire -------------------------------------------------------
 

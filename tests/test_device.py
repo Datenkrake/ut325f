@@ -584,3 +584,27 @@ def test_the_blocks_are_asked_for_in_runs_without_gaps(indices, size, chunks):
     from ut325f.records import _chunks
 
     assert _chunks(indices, size) == chunks
+
+
+def test_a_failing_sample_consumer_does_not_stop_the_frames():
+    async def go():
+        calls = []
+
+        def on_sample(sample):
+            calls.append(sample)
+            raise RuntimeError("a consumer bug")
+
+        device = Device(SimulatorLink(meter=SyntheticMeter(), period=0.02),
+                        timeout=2.0, on_sample=on_sample)
+        await device.start()
+        try:
+            await asyncio.sleep(0.3)
+            # The commands still get their answers too.
+            info = await device.device_info()
+        finally:
+            await device.stop()
+        return len(calls), info
+
+    calls, info = run(go())
+    assert calls > 3
+    assert info["name"] == "UT325F SIM"
