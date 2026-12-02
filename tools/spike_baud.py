@@ -16,25 +16,13 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ut325f import protocol as proto
-from ut325f.link.serial_link import resolve_port
+from ut325f.link.serial_link import open_serial, resolve_port
 
 BAUDS = (9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600)
 
 
 def open_at(port, baud):
-    fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-    attrs = termios.tcgetattr(fd)
-    speed = getattr(termios, "B%d" % baud)
-    iflag, oflag, cflag, lflag, ispeed, ospeed, cc = attrs
-    iflag &= ~(termios.IGNBRK | termios.BRKINT | termios.PARMRK
-               | termios.ISTRIP | termios.INLCR | termios.IGNCR
-               | termios.ICRNL | termios.IXON)
-    oflag &= ~termios.OPOST
-    cflag &= ~(termios.CSIZE | termios.PARENB | termios.CSTOPB)
-    cflag |= termios.CS8 | termios.CREAD | termios.CLOCAL
-    termios.tcsetattr(fd, termios.TCSANOW, [iflag, oflag, cflag, lflag, speed, speed, cc])
-    termios.tcflush(fd, termios.TCIFLUSH)
-    return fd
+    return open_serial(port, baud)
 
 
 def main():

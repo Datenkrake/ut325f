@@ -37,7 +37,17 @@ def resolve_port(preferred=None, default=DEFAULT_PORT):
 
 
 def open_serial(port=DEFAULT_PORT, baud=BAUD):
-    """Open a serial port with the standard library (no pyserial needed)."""
+    """Open a serial port with the standard library (no pyserial needed).
+
+    The port is put into raw mode *completely*, the local flags included.
+    A tty starts in canonical (line) mode with echo: the kernel then holds
+    the binary stream back until a 0x0a byte comes by, drops bytes when the
+    line buffer overflows, eats the editing characters (0x7f erases a byte,
+    0x15 the whole line) and echoes every byte back to the meter.  That was
+    the cause of the "bursts", the corrupt frames and the stalls of the link
+    (see PROTOCOL.md, 2026-12-02).  The termios state also outlives the
+    file descriptor, so every flag that matters is set here explicitly.
+    """
     fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     try:
         attrs = termios.tcgetattr(fd)
@@ -45,10 +55,18 @@ def open_serial(port=DEFAULT_PORT, baud=BAUD):
         iflag, oflag, cflag, lflag, ispeed, ospeed, cc = attrs
         iflag &= ~(termios.IGNBRK | termios.BRKINT | termios.PARMRK
                    | termios.ISTRIP | termios.INLCR | termios.IGNCR
-                   | termios.ICRNL | termios.IXON)
+                   | termios.ICRNL | termios.IXON | termios.IXOFF
+                   | termios.IXANY | termios.INPCK | termios.IGNPAR)
         oflag &= ~termios.OPOST
-        cflag &= ~(termios.CSIZE | termios.PARENB | termios.CSTOPB)
+        cflag &= ~(termios.CSIZE | termios.PARENB | termios.CSTOPB
+                   | termios.CRTSCTS)
         cflag |= termios.CS8 | termios.CREAD | termios.CLOCAL
+        lflag &= ~(termios.ICANON | termios.ECHO | termios.ECHOE
+                   | termios.ECHOK | termios.ECHONL | termios.ECHOCTL
+                   | termios.ECHOKE | termios.ISIG | termios.IEXTEN)
+        cc = list(cc)
+        cc[termios.VMIN] = 0
+        cc[termios.VTIME] = 0
         termios.tcsetattr(fd, termios.TCSANOW,
                           [iflag, oflag, cflag, lflag, speed, speed, cc])
         termios.tcflush(fd, termios.TCIFLUSH)

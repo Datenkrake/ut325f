@@ -12,6 +12,7 @@ import pytest
 from ut325f import protocol as proto
 from ut325f.device import Device
 from ut325f.link.base import FrameBuffer, LinkError, LinkState
+from ut325f.link import serial_link
 from ut325f.link.serial_link import SerialLink
 from ut325f.link.simulator import SimulatorLink, SyntheticMeter, make_measurement_frame
 
@@ -220,6 +221,44 @@ def test_the_link_state_follows_the_transport():
     opened, closed = asyncio.run(run())
     assert opened is LinkState.CONNECTED
     assert closed is LinkState.DISCONNECTED
+
+
+def test_the_serial_port_is_opened_raw():
+    """A tty starts in line mode with echo; the port must not stay in it.
+
+    In line mode the kernel holds a binary frame back until a 0x0a byte
+    comes by, and with echo every byte goes back to the meter.  A fresh
+    pty starts in that mode, like the CH340 node after it is plugged in.
+    """
+    import termios
+
+    master, slave = pty.openpty()
+    lflag = termios.tcgetattr(slave)[3]
+    assert lflag & termios.ICANON and lflag & termios.ECHO
+    fd = serial_link.open_serial(os.ttyname(slave))
+    try:
+        lflag = termios.tcgetattr(fd)[3]
+        for flag in (termios.ICANON, termios.ECHO, termios.ISIG, termios.IEXTEN):
+            assert not lflag & flag
+        frame = make_measurement_frame(21.0)
+        assert b"\n" not in frame
+        os.write(master, frame)
+        got = b""
+        deadline = time.time() + 2.0
+        while len(got) < len(frame) and time.time() < deadline:
+            try:
+                got += os.read(fd, 4096)
+            except BlockingIOError:
+                time.sleep(0.01)
+        assert got == frame
+        # Nothing was echoed back towards the meter.
+        os.set_blocking(master, False)
+        with pytest.raises(BlockingIOError):
+            os.read(master, 4096)
+    finally:
+        os.close(fd)
+        os.close(slave)
+        os.close(master)
 
 
 def test_a_write_to_a_closed_link_fails():

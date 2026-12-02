@@ -23,6 +23,54 @@ extracted with innoextract) plus live captures from the hardware.
 | parity | none |
 | stop bits | 1 |
 | flow control | none |
+| tty mode | **raw** - the local flags too (`-icanon -echo -isig -iexten`) |
+
+### The tty was in line mode - most of the "link" findings below are wrong (2026-12-02)
+
+`open_serial` set the input, output and control flags of the port, but
+**not the local flags**.  A serial node starts in canonical (line) mode
+with echo (`stty -a` on a freshly plugged CH340: `isig icanon iexten echo`),
+and the termios state outlives the file descriptor.  So the port was read
+in line mode:
+
+* the kernel holds the bytes back until a `0x0a` byte comes by - the
+  "bursts every 3 to 30 seconds" and the "silent link",
+* the line buffer overflows at 4095 bytes and the rest is dropped, and the
+  editing characters are eaten (`0x7f` erases a byte, `0x15` the whole
+  line, `0x17` a word, `0x04`, `0x03`, `0x1a`, `0x1c` vanish) - the
+  "corrupt frames",
+* every byte is **echoed back to the meter** - a stream of garbage on the
+  meter's command input,
+* the answers sit in the line buffer with the frames - the "answers that
+  come seconds later or never".
+
+Measured on 2026-12-02, 12:25, the meter in the fast state (2.8 Hz), the
+same port, 25 s each:
+
+```
+line mode (echo off):   0 bytes
+raw mode:            3136 bytes, 56 frames, 0 corrupt, the longest gap 0.36 s
+```
+
+and the commands, raw, five rounds of `0x30`, `0x35`, `0x33`:
+
+```
+15 of 15 answered, each after 0.16 .. 0.37 s (with the next frame), 0 corrupt
+```
+
+So the meter **does** answer in the fast state, the CH340 does not lose
+bytes and does not deliver in bursts.  The sections below that are about
+bursts, lost bytes, late answers, "the fast state and the commands do not go
+together" and the stalled CH340 were measured through the line-mode tty and
+have to be read with that in mind.  What still stands: the auto power off
+switches the meter off, the node is renamed on a replug.
+
+To be measured again in raw mode: "the meter only sends on change" and "the
+meter sleeps".  A steady reading gives identical frames, and when those
+hold no `0x0a` byte the line-mode tty delivers *nothing* - touching the
+probe changes the bytes until one of them is `0x0a`, and everything comes
+out at once.  That is exactly what was seen, so both may be artifacts too.
+The same goes for the interval 0 stopping the meter.
 
 ### The meter only sends when the value changes (2026-12-01)
 
