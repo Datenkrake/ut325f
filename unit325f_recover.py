@@ -1,121 +1,95 @@
 #!/usr/bin/env python3
-"""Bring the UT325F back into a sane state and make it measure every second.
+"""Bring the UT325F back into the known state and make it measure every second.
 
-The meter can end up in a state where it shows a clock badge and a difference
-mode instead of live readings, and stops pushing measurement frames. The
-vendor's own app recovers from that with a settings reset that keeps the
-stored records, and the sampling interval is a separate setting.
+The meter can end up in a state where it shows a clock badge and a
+difference mode instead of live readings.  The vendor's own app recovers
+from that with the factory reset of the settings - which **erases the
+stored records** (it did on 2026-12-01).  Download them first.
 
-Sequence used (all confirmed against the vendor app):
+The sequence is the one of the web app's "Reset to the known state" button
+(ut325f/recovery.py):
 
-    0x30            hello / device info
+    0x30            device info
     0x31 + 6 bytes  set the device clock
     0x35            read the device settings
-    0x3b            reset the settings (keeps the stored records)
+    0x3b            reset the settings (erases the stored records)
     0x35            read the settings again
-    0x43 00 20 ..   set the storage/sampling interval to 1 second
-    0x43 00 08 ..   turn the meter's auto power off off (the reset turns it on)
-    0x43 00 04 ..   turn the meter's Bluetooth back on (the reset turns it off)
+    0x43 ..         the interval, the auto power off off, the Bluetooth on
+    0x35            read the settings back
     0x45 01         start recording
 
 Usage:
     unit325f_recover.py [--port /dev/ttyUSB0] [--interval 1] [--no-reset]
-                        [--no-record] [--seconds 30]
+                        [--no-record] [--no-ble] [--seconds 30]
 """
 import argparse
+import asyncio
 import os
 import sys
-import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from ut325f import protocol as proto
-from ut325f import settings as settings_module
-from ut325f.link.serial_link import USB_ID, open_serial, read_frames
+from ut325f import recovery
+from ut325f.cli import open_meter, print_settings
+from ut325f.link.serial_link import DEFAULT_PORT
 
 
-def find_port(preferred=None):
-    """Find the meter's serial node."""
-    import glob
-
-    if preferred:
-        for link in glob.glob("/dev/serial/by-id/*"):
-            if USB_ID in link:
-                return os.path.realpath(link)
-        if os.path.exists(preferred):
-            return preferred
-    for link in glob.glob("/dev/serial/by-id/*"):
-        if USB_ID in link:
-            return os.path.realpath(link)
-    nodes = sorted(glob.glob("/dev/ttyUSB*"))
-    return nodes[0] if nodes else None
-
-
-def describe(body):
-    """A human-readable description of an answer."""
-    rtype = body[0]
-    if rtype == proto.RESP_DEVICE_INFO and len(body) == 0x17:
-        name, major, minor = proto.decode_device_info(body)
-        return "device %r firmware %d.%d" % (name, major, minor)
-    if rtype == proto.RESP_RECORD_COUNT and len(body) == 5:
-        return "stored records: %d" % proto.decode_record_count(body)
-    if rtype == proto.RESP_MEASUREMENT and len(body) == 50:
-        m = proto.decode_measurement(body)
-        return ("T1..T4 = %s  status %s  aux %.3f"
-                % (", ".join("%.3f" % v for v in m["ch"]),
-                   " ".join("%02x" % s for s in m["status"]), m["aux"]))
-    if rtype == proto.RESP_SETTING:
-        return "settings: " + body[1:].hex(" ")
-    if rtype == proto.RESP_CHANNEL_CONFIG:
-        return "channel config: " + body[1:].hex(" ")
-    if rtype == proto.RESP_STATUS:
-        return "status: " + body[1:].hex(" ")
-    return "payload: " + body[1:].hex(" ")
+async def without_reset(meter, args):
+    """The writes of the known state, without the factory reset."""
+    values = {"interval": args.interval, "auto_power_off": False}
+    if not args.no_ble:
+        values["bluetooth"] = True
+    settings, problems = await meter.write_settings(values)
+    if not args.no_record:
+        await meter.start_recording()
+    for problem in problems:
+        print("  " + problem)
+    if settings is not None:
+        print("settings now:")
+        print_settings(settings)
+    return 1 if problems else 0
 
 
-class Meter:
-    """The blocking request/response client of the recovery tool."""
+async def with_reset(meter, args):
+    try:
+        result = await recovery.reset_to_known_state(
+            meter, interval=args.interval, bluetooth=not args.no_ble,
+            record=not args.no_record)
+    except recovery.RecoveryError as exc:
+        print("the meter is not in the known state: %s" % exc)
+        return 1
+    for step in result.steps:
+        print("  %s" % step)
+    for error in result.errors:
+        print("  ! %s" % error)
+    if result.final is not None:
+        print("settings now:")
+        print_settings(result.final)
+    return 0
 
-    def __init__(self, port):
-        self.fd = open_serial(port)
-        self.buf = bytearray()
 
-    def close(self):
-        try:
-            os.close(self.fd)
-        except OSError:
-            pass
+async def main_async(args):
+    count = {"samples": 0}
 
-    def send(self, payload):
-        os.write(self.fd, proto.build_frame(payload))
+    def on_sample(_sample):
+        count["samples"] += 1
 
-    def frames(self, seconds):
-        deadline = time.time() + seconds
-        for frame in read_frames(self.fd, deadline):
-            yield proto.frame_body(frame)
-
-    def step(self, label, payload, wait=8.0):
-        print("--- %s : %s" % (label, payload.hex(" ")), flush=True)
-        try:
-            self.send(payload)
-        except OSError as exc:
-            print("  write error: %s" % exc, flush=True)
-            return []
-        got = []
-        for body in self.frames(wait):
-            got.append(body)
-            print("  -> type=0x%02x %s" % (body[0], describe(body)), flush=True)
-        if not got:
-            print("  (no answer)", flush=True)
-        return got
+    async with open_meter(args.port, on_sample=on_sample) as meter:
+        print("port %s" % meter.link.path, flush=True)
+        status = await (without_reset if args.no_reset else with_reset)(meter, args)
+        print("--- watching for live frames for %.0f s ---" % args.seconds, flush=True)
+        count["samples"] = 0
+        await asyncio.sleep(args.seconds)
+        print("live frames: %d" % count["samples"], flush=True)
+    return status
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--port")
+    parser.add_argument("--port", default=DEFAULT_PORT)
     parser.add_argument("--interval", type=int, default=1,
                         help="sampling interval in seconds (default 1)")
     parser.add_argument("--no-reset", action="store_true",
-                        help="do not send the settings reset")
+                        help="do not send the factory reset, only the writes")
     parser.add_argument("--no-record", action="store_true",
                         help="do not start the recording")
     parser.add_argument("--no-ble", action="store_true",
@@ -123,46 +97,11 @@ def main():
     parser.add_argument("--seconds", type=float, default=30.0,
                         help="how long to watch for live frames afterwards")
     args = parser.parse_args()
-
-    port = find_port(args.port)
-    if not port:
-        sys.exit("the meter is not on USB")
-    print("port %s" % port, flush=True)
-    meter = Meter(port)
     try:
-        now = time.localtime()
-        meter.step("hello", bytes([proto.CMD_DEVICE_INFO]))
-        meter.step("set clock", proto.cmd_set_rtc_payload(
-            now.tm_year, now.tm_mon, now.tm_mday,
-            now.tm_hour, now.tm_min, now.tm_sec))
-        meter.step("read settings", bytes([proto.CMD_READ_SETTING]))
-        if not args.no_reset:
-            meter.step("reset settings (keeps the records)",
-                       bytes([proto.CMD_RESET_SETTINGS]), wait=12.0)
-            meter.step("read settings again", bytes([proto.CMD_READ_SETTING]))
-        meter.step("interval = %d s" % args.interval,
-                   settings_module.write_payload("interval", args.interval))
-        # The factory reset turns the auto power off on again: with it on
-        # the meter switches itself off after ten minutes, and with the
-        # meter off the USB link stops passing data.
-        meter.step("auto power off off",
-                   settings_module.write_payload("auto_power_off", False))
-        if not args.no_ble:
-            meter.step("bluetooth on",
-                       settings_module.write_payload("bluetooth", True))
-        if not args.no_record:
-            meter.step("start recording", proto.cmd_recording_payload(True))
-
-        print("--- watching for live frames for %.0f s ---" % args.seconds,
-              flush=True)
-        count = 0
-        for body in meter.frames(args.seconds):
-            count += 1
-            print("  type=0x%02x %s" % (body[0], describe(body)), flush=True)
-        print("live frames: %d" % count, flush=True)
-    finally:
-        meter.close()
+        return asyncio.run(main_async(args))
+    except ValueError as exc:  # a value the meter must not get
+        sys.exit(str(exc))
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

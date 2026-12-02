@@ -1,143 +1,131 @@
-#!/usr/bin/env python3
-"""End-to-end test of the UT325F tools against a simulated meter on a pty."""
+"""The command line tools, end to end, against a synthetic meter on a pty.
+
+The meter behind the pty is the same :class:`SyntheticMeter` the rest of the
+tests use, so the tools are checked against the same behaviour as the app.
+"""
+
 import os
 import pty
-import struct
 import subprocess
 import sys
 import threading
 import time
+import tty
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import unit325f_protocol as proto
+import pytest
+
+from ut325f import protocol as proto
+from ut325f.link.base import FrameBuffer
+from ut325f.link.simulator import SyntheticMeter
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def make_record(second, value):
-    body = bytearray()
-    body += struct.pack("<H", 0)                       # checksum placeholder
-    body += bytes([0, 0, 0, 0])                        # tc types K,K,K,K
-    body += bytes([0, 0, 3, 3])                        # decimals
-    body += bytes([2026 - 2000, 11, 28, 15, 45, second])
-    body += struct.pack("<4f", value, value + 0.5, 19.2343, 21.1638)
-    body = bytes(body)
-    return struct.pack("<H", proto.record_checksum(body)) + body[2:]
+class PtyMeter:
+    """A :class:`SyntheticMeter` behind a pty: it streams and answers."""
 
+    def __init__(self, meter):
+        self.meter = meter
+        self.master, self.slave = pty.openpty()
+        tty.setraw(self.master)
+        tty.setraw(self.slave)
+        os.set_blocking(self.master, False)
+        self.port = os.ttyname(self.slave)
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True)
 
-RECORDS = b"".join(make_record(27 + i, 50.0 + i * 0.5) for i in range(32))
-
-
-def measurement_frame(value):
-    payload = (bytes([proto.RESP_MEASUREMENT])
-               + struct.pack("<4f", value, 80.0835, 19.2343, 21.1638)
-               + bytes([0x00, 0x30, 0x30, 0x30])
-               + struct.pack("<4f", value, 80.0835, 19.2343, 21.1638)
-               + bytes([0x00, 0x00, 0x00, 0x00])
-               + struct.pack("<f", value + 1.5)
-               + bytes(5))
-    return proto.build_frame(payload)
-
-
-def fake_meter(fd, stop):
-    """Answer like the real meter: live frames plus the read commands."""
-    buf = bytearray()
-    last = 0.0
-    while not stop.is_set():
-        now = time.time()
-        if now - last > 0.2:
-            last = now
+    def _run(self):
+        buffer = FrameBuffer()
+        last = 0.0
+        while not self.stop.is_set():
+            if time.time() - last > 0.2:
+                last = time.time()
+                self._write(self.meter.frame())
             try:
-                os.write(fd, measurement_frame(21.25))
-            except OSError:
-                return
+                chunk = os.read(self.master, 4096)
+            except (BlockingIOError, OSError):
+                time.sleep(0.01)
+                continue
+            for frame in buffer.feed(chunk):
+                for answer in self.meter.handle(proto.frame_body(frame)):
+                    self._write(proto.build_frame(answer))
+
+    def _write(self, data):
         try:
-            chunk = os.read(fd, 4096)
-        except BlockingIOError:
-            time.sleep(0.01)
-            continue
-        if not chunk:
-            time.sleep(0.01)
-            continue
-        buf.extend(chunk)
-        while len(buf) >= 4:
-            idx = buf.find(b"\xaa\x55")
-            if idx < 0:
-                buf.clear()
-                break
-            if idx:
-                del buf[:idx]
-            if len(buf) < 4:
-                break
-            length = struct.unpack_from(">H", buf, 2)[0]
-            if len(buf) < 4 + length:
-                break
-            frame = bytes(buf[:4 + length])
-            del buf[:4 + length]
-            body = proto.frame_body(frame)
-            cmd = body[0]
-            if cmd == proto.CMD_DEVICE_INFO:
-                os.write(fd, proto.build_frame(
-                    bytes([proto.RESP_DEVICE_INFO]) + b"UT325F".ljust(20, b"\x00")
-                    + bytes([1, 5])))
-            elif cmd == proto.CMD_GET_RECORD_COUNT:
-                os.write(fd, proto.build_frame(
-                    bytes([proto.RESP_RECORD_COUNT])
-                    + struct.pack(">I", len(RECORDS) // proto.RECORD_SIZE)))
-            elif cmd == proto.CMD_READ_RECORDS:
-                start, count = struct.unpack_from(">HH", body, 1)
-                print("  [fake] 0x32 start=%d count=%d" % (start, count))
-                for b in range(start, start + count):
-                    os.write(fd, proto.build_frame(
-                        bytes([proto.RESP_RECORD_BLOCK]) + struct.pack(">H", b) + RECORDS))
-                os.write(fd, proto.build_frame(bytes([proto.RESP_FINISHED])))
+            os.write(self.master, data)
+        except OSError:
+            pass
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop.set()
+        self.thread.join(2.0)
+        os.close(self.master)
+        os.close(self.slave)
 
 
-def run():
-    master, slave = pty.openpty()
-    import tty
-    tty.setraw(master)
-    tty.setraw(slave)
-    os.set_blocking(master, False)
-    port = os.ttyname(slave)
-    stop = threading.Event()
-    thread = threading.Thread(target=fake_meter, args=(master, stop), daemon=True)
-    thread.start()
-
-    print("--- live stream ---")
-    proc = subprocess.run(
-        [sys.executable, os.path.join(REPO, "unit325f.py"), "--port", port,
-         "--seconds", "3"],
-        capture_output=True, text=True, timeout=60)
-    print(proc.stdout.strip())
-    if proc.stderr:
-        print("stderr:", proc.stderr)
-    lines = [l for l in proc.stdout.strip().splitlines() if l.startswith("T1")]
-    assert len(lines) >= 5, "expected several live lines, got %d" % len(lines)
-    assert "T1   21.250" in lines[0], lines[0]
-
-    print("\n--- record download ---")
-    out = "/tmp/kilo/test_records.csv"
-    proc = subprocess.run(
-        [sys.executable, os.path.join(REPO, "unit325f_records.py"),
-         "--port", port, "-o", out],
-        capture_output=True, text=True, timeout=60)
-    print(proc.stdout.strip())
-    if proc.stderr:
-        print("stderr:", proc.stderr)
-    assert proc.returncode == 0, "downloader failed"
-
-    csv_lines = open(out).read().splitlines()
-    assert csv_lines[0].startswith("index,year,month"), csv_lines[0]
-    assert len(csv_lines) == 33, "expected 32 records, got %d" % (len(csv_lines) - 1)
-    assert csv_lines[1].split(",")[1] == "2026", csv_lines[1]
-    assert csv_lines[1].split(",")[-1] == "ok", csv_lines[1]
-    print("CSV:")
-    for line in csv_lines[:3]:
-        print("  " + line)
-    stop.set()
-    print("PASS")
+@pytest.fixture
+def meter():
+    synthetic = SyntheticMeter(records=40)
+    synthetic.settings["interval"] = 5
+    synthetic.settings["auto_power_off"] = 1
+    with PtyMeter(synthetic) as pty_meter:
+        yield pty_meter
 
 
-if __name__ == "__main__":
-    run()
+def tool(name, *args, timeout=60):
+    proc = subprocess.run([sys.executable, os.path.join(REPO, name), *args],
+                          capture_output=True, text=True, timeout=timeout)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    return proc.stdout
+
+
+def test_the_live_stream(meter):
+    out = tool("unit325f.py", "--port", meter.port, "--seconds", "2")
+    lines = [line for line in out.splitlines() if line.startswith("T1")]
+    assert len(lines) >= 5, out
+
+
+def test_the_records_are_downloaded(meter, tmp_path):
+    out_file = tmp_path / "records.csv"
+    out = tool("unit325f_records.py", "--port", meter.port, "-o", str(out_file))
+    assert "stored records: 40" in out
+    rows = out_file.read_text().splitlines()
+    assert rows[0].startswith("index,year,month")
+    # The last block is padded by the meter; only the 40 records are kept.
+    assert len(rows) == 41
+    assert rows[1].split(",")[1] == "2026"
+
+
+def test_the_control_tool_reads_the_meter(meter):
+    assert "UT325F SIM" in tool("unit325f_ctl.py", "--port", meter.port, "info")
+    assert "stored records: 40" in tool("unit325f_ctl.py", "--port", meter.port, "count")
+    out = tool("unit325f_ctl.py", "--port", meter.port, "settings")
+    assert "interval" in out and "= 5" in out
+
+
+def test_the_control_tool_writes_the_interval(meter):
+    tool("unit325f_ctl.py", "--port", meter.port, "interval", "2")
+    assert meter.meter.settings["interval"] == 2
+
+
+def test_the_control_tool_refuses_an_interval_of_zero(meter):
+    proc = subprocess.run([sys.executable, os.path.join(REPO, "unit325f_ctl.py"),
+                           "--port", meter.port, "interval", "0"],
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode != 0
+    assert "at least one second" in proc.stderr
+    assert meter.meter.settings["interval"] == 5
+
+
+def test_the_recovery_tool_brings_the_known_state(meter):
+    out = tool("unit325f_recover.py", "--port", meter.port, "--seconds", "1")
+    settings = meter.meter.settings
+    assert settings["interval"] == 1
+    assert settings["auto_power_off"] == 0
+    assert settings["bluetooth"] == 1
+    assert meter.meter.recording is True
+    assert "live frames:" in out

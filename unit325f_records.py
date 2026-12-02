@@ -2,12 +2,9 @@
 """Download the records stored in a UNI-T UT325F thermocouple meter.
 
 The meter keeps up to 80000 record groups in its internal memory.  The
-Windows app asks for them with command 0x32:
-
-    request   32 <start block:uint16 BE> <block count:uint16 BE>
-    reply     type 0x02, one frame per block of 32 records:
-                  [0:3]    02 <block index:uint16 BE>
-                  [3:1027] 32 records of 32 bytes
+download is the one of the web app (ut325f/records.py): the record count
+(0x33), then the blocks of 32 records (0x32), and every block that did not
+arrive is asked for again.
 
 Only read-only commands are sent (0x30 device info, 0x33 record count,
 0x32 read records).
@@ -20,96 +17,38 @@ Usage:
     unit325f_records.py --port /dev/ttyUSB1   use another port
 """
 import argparse
+import asyncio
 import os
 import sys
-import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ut325f import protocol as proto
-from ut325f.link.serial_link import DEFAULT_PORT, open_serial, read_frames
-from ut325f.records import write_csv, write_json
-
-BLOCK_TIMEOUT = 20.0
-#: How many blocks one command asks for.  One block is a frame of 1033
-#: bytes, and the USB link loses bytes when it has to carry a lot of them
-#: at once - so the download asks for one block at a time.
-BLOCKS_PER_COMMAND = 1
+from ut325f.cli import open_meter
+from ut325f.device import DeviceError
+from ut325f.link.serial_link import DEFAULT_PORT
+from ut325f.records import BLOCK_TIMEOUT, RecordDownload, write_csv, write_json
 
 
-class Meter:
-    """Minimal request/response client for the meter."""
-
-    def __init__(self, fd, verbose=False):
-        self.fd = fd
-        self.verbose = verbose
-        self.buf = bytearray()
-
-    # -- low level ---------------------------------------------------------
-
-    def send(self, payload):
-        frame = proto.build_frame(payload)
-        if self.verbose:
-            print("-> %s" % frame.hex())
-        os.write(self.fd, frame)
-        return frame
-
-    def read_frames(self, deadline):
-        """Yield frames until ``deadline`` (absolute time) is reached."""
-        for frame in read_frames(self.fd, deadline):
-            if self.verbose:
-                print("<- %s" % frame[:24].hex()
-                      + ("..." if len(frame) > 24 else ""))
-            yield frame
-
-    # -- commands ----------------------------------------------------------
-
-    def request(self, payload, want, timeout=5.0):
-        """Send ``payload`` and return the first frame with type ``want``."""
-        self.send(payload)
-        deadline = time.time() + timeout
-        for frame in self.read_frames(deadline):
-            body = proto.frame_body(frame)
-            if body[0] == want:
-                return body
-        return None
-
-    def device_info(self):
-        body = self.request(bytes([proto.CMD_DEVICE_INFO]),
-                            proto.RESP_DEVICE_INFO)
-        if body is None:
-            return None
-        return proto.decode_device_info(body)
-
-    def record_count(self):
-        body = self.request(bytes([proto.CMD_GET_RECORD_COUNT]),
-                            proto.RESP_RECORD_COUNT)
-        if body is None:
-            return None
-        return proto.decode_record_count(body)
-
-    def read_blocks(self, start_block, block_count, timeout=BLOCK_TIMEOUT):
-        """Read ``block_count`` blocks starting at ``start_block``.
-
-        Returns the list of decoded records.  The meter answers with one
-        type 0x02 frame per block; it also emits progress (0x03) and a
-        finished (0x04) marker.
-        """
-        self.send(proto.cmd_read_records_payload(start_block, block_count))
-        records = []
-        deadline = time.time() + timeout
-        for frame in self.read_frames(deadline):
-            body = proto.frame_body(frame)
-            rtype = body[0]
-            if rtype == proto.RESP_RECORD_BLOCK:
-                records.extend(proto.decode_record_block(body))
-                if len(records) >= block_count * proto.RECORDS_PER_BLOCK:
-                    break
-            elif rtype == proto.RESP_FINISHED:
-                break
+async def download(args):
+    async with open_meter(args.port, verbose=args.verbose) as meter:
+        try:
+            info = await meter.device_info()
+        except DeviceError:
+            sys.exit("no answer from the meter on %s" % args.port)
+        print("device %s, firmware %d.%d"
+              % (info["name"], info["firmware_major"], info["firmware_minor"]))
+        job = RecordDownload(meter, block_count=args.blocks or None,
+                             timeout=args.timeout)
+        try:
+            records = await job.run()
+        except DeviceError as exc:
+            sys.exit(str(exc))
+        print("stored records: %d (%d blocks of %d)"
+              % (job.count, proto.blocks_for(job.count), proto.RECORDS_PER_BLOCK))
+        if job.missing:
+            print("blocks that did not arrive: %s"
+                  % ", ".join(str(index) for index in job.missing))
         return records
-
-
-# --------------------------------------------------------------------- main
 
 
 def main():
@@ -122,53 +61,14 @@ def main():
     parser.add_argument("--blocks", type=int, default=0,
                         help="only read this many blocks (default: all)")
     parser.add_argument("--timeout", type=float, default=BLOCK_TIMEOUT,
-                        help="seconds to wait for the transfer")
+                        help="seconds to wait for the next block")
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="trace the frames that are sent and received")
     args = parser.parse_args()
 
-    try:
-        fd = open_serial(args.port)
-    except OSError as exc:
-        sys.exit("cannot open %s: %s" % (args.port, exc))
-
-    try:
-        meter = Meter(fd, verbose=args.verbose)
-        info = meter.device_info()
-        if info is None:
-            sys.exit("no answer from the meter on %s" % args.port)
-        name, fw_major, fw_minor = info
-        print("device %s, firmware %d.%d" % (name, fw_major, fw_minor))
-
-        count = meter.record_count()
-        if count is None:
-            sys.exit("the meter did not report its record count")
-        blocks = proto.blocks_for(count)
-        print("stored records: %d (%d blocks of %d)"
-              % (count, blocks, proto.RECORDS_PER_BLOCK))
-
-        if args.blocks:
-            blocks = min(blocks, args.blocks)
-
-        records = []
-        for first in range(0, blocks, BLOCKS_PER_COMMAND):
-            last = min(first + BLOCKS_PER_COMMAND, blocks)
-            print("reading blocks %d..%d" % (first, last - 1))
-            records.extend(meter.read_blocks(first, last - first,
-                                             timeout=args.timeout))
-    finally:
-        os.close(fd)
-
-    # The meter fills the last block up to its full size, even when the
-    # record count does not fill it.  The records past the count are
-    # padding - they are dropped, so the file holds exactly the records the
-    # meter reported.
-    if count is not None:
-        records = [record for record in records if record["index"] < count]
-
-    bad = [rec for rec in records if not rec["checksum_ok"]]
+    records = asyncio.run(download(args))
+    bad = [record for record in records if not record["checksum_ok"]]
     print("read %d records, %d checksum failures" % (len(records), len(bad)))
-
     if args.json:
         write_json(args.output, records)
     else:

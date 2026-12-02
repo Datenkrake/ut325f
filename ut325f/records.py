@@ -80,6 +80,11 @@ class RecordDownload:
         return min(1.0, self.blocks_done / float(self.blocks_total))
 
     @property
+    def count(self):
+        """The number of records the meter reported, once it answered."""
+        return self._count
+
+    @property
     def missing(self):
         """The blocks that never arrived."""
         return self._missing()
