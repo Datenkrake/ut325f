@@ -23,9 +23,10 @@ BLOCK_TIMEOUT = 20.0
 RETRIES = 6
 #: The pause between two attempts.
 RETRY_PAUSE = 3.0
-#: How many blocks one command asks for.  One block is a frame of 1033
-#: bytes, and the USB link loses bytes when it has to carry a lot of them
-#: at once - so the download asks for one block at a time.
+#: How many blocks one command asks for.  One at a time was chosen when the
+#: USB link seemed to lose bytes in long transfers - that was the line-mode
+#: tty (PROTOCOL.md, 2026-12-02).  It stays until a download of many blocks
+#: per command has been measured in raw mode.
 BLOCKS_PER_COMMAND = 1
 
 #: The frame types of a record transfer.
@@ -109,12 +110,8 @@ class RecordDownload:
 
         #: The blocks we asked for - the meter may report more.
         self._wanted = total
-        # The blocks are asked for one command at a time: a block is a
-        # frame of 1033 bytes, and the USB link loses bytes when it has to
-        # carry a lot of them at once.  The meter sleeps: it answers a
-        # command only when it is awake, and it wakes up when something
-        # happens - so the command is sent again and again until the block
-        # arrives.
+        # The blocks are asked for in runs of blocks_per_command (see
+        # BLOCKS_PER_COMMAND); a run that is not answered is asked again.
         for start, span in _chunks(range(self.start_block,
                                         self.start_block + total),
                                    self.blocks_per_command):
@@ -124,8 +121,8 @@ class RecordDownload:
 
         self.finished = True
 
-        # The USB link loses bytes in the bursts: a block that did not
-        # survive the checksum is missing.  They are asked for again.
+        # A block that did not arrive (or did not survive its checksum)
+        # is asked for again - every block carries its index.
         if not self.cancelled:
             await self._fill_the_gaps()
 
@@ -175,9 +172,8 @@ class RecordDownload:
     async def _record_count(self):
         """The number of stored records.
 
-        The answer of a command can be lost: the USB link drops bytes in
-        the bursts, and a frame that follows a lost byte does not survive
-        the checksum.  So the question is asked again until it is answered.
+        The question is asked again when it is not answered - cheap, and a
+        meter that is just being switched on gets the time it needs.
         """
         for _attempt in range(self.retries):
             try:
@@ -255,12 +251,20 @@ class RecordDownload:
 
 
 def _chunks(indices, size):
-    """The indices as ``(start, count)`` chunks of at most ``size`` blocks."""
-    indices = list(indices)
+    """The indices as ``(start, count)`` runs of consecutive blocks.
+
+    A run is at most ``size`` blocks long and never spans a gap: the
+    missing blocks of a download are not consecutive, and ``(3, 2)`` for
+    the blocks 3 and 7 would ask for the blocks 3 and 4.
+    """
     chunks = []
-    for offset in range(0, len(indices), size):
-        run = indices[offset:offset + size]
-        chunks.append((run[0], len(run)))
+    for index in sorted(indices):
+        if chunks:
+            start, count = chunks[-1]
+            if index == start + count and count < size:
+                chunks[-1] = (start, count + 1)
+                continue
+        chunks.append((index, 1))
     return chunks
 
 

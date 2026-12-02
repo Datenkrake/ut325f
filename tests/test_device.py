@@ -572,3 +572,15 @@ def test_the_known_state_sequence():
     assert result.final.bluetooth == 1
     assert meter.recording is True
     assert "reset the settings" in result.steps
+
+
+@pytest.mark.parametrize("indices, size, chunks", [
+    (range(5), 1, [(0, 1), (1, 1), (2, 1), (3, 1), (4, 1)]),
+    (range(5), 2, [(0, 2), (2, 2), (4, 1)]),
+    ([3, 7, 8, 9], 4, [(3, 1), (7, 3)]),
+    ([9, 3, 4], 8, [(3, 2), (9, 1)]),
+])
+def test_the_blocks_are_asked_for_in_runs_without_gaps(indices, size, chunks):
+    from ut325f.records import _chunks
+
+    assert _chunks(indices, size) == chunks
