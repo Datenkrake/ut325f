@@ -339,7 +339,7 @@ class Device:
         waits for the next burst of the stream, so it is slow; the app
         verifies the whole target state with one read instead.
         """
-        payload = settings_module.Settings().payload_for(field, value)
+        payload = settings_module.write_payload(field, value)
         await self.send(payload)
         if not verify:
             return None
@@ -358,7 +358,7 @@ class Device:
         so it also works on a meter that does not answer at all.  Whether the
         meter took it is unknown - the caller has to find out later.
         """
-        payload = settings_module.Settings().payload_for(field, value)
+        payload = settings_module.write_payload(field, value)
         await self.send(payload)
 
     async def write_settings(self, values, timeout=None):
@@ -378,9 +378,8 @@ class Device:
         payloads = []
         wanted = {}
         for field, value in values.items():
-            encoded = settings_module.encode_value(field, value)
-            payloads.append(settings_module.Settings().payload_for(field, encoded))
-            wanted[field] = encoded
+            wanted[field] = settings_module.encode_value(field, value)
+            payloads.append(settings_module.write_payload(field, value))
         if not payloads:
             return self._settings, []
         # The read is part of the batch: the meter only answers a command

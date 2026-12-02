@@ -741,37 +741,44 @@ function showDiff(data) {
 /* The reset to the known state: the way out of a meter that shows the
  * clock instead of the readings. */
 async function showKnownStateDialog() {
-  let snapshot;
+  // The server owns the known state; the page only shows it.
+  let preview;
   try {
-    snapshot = await api('/api/state');
+    preview = (await api('/api/device/known-state')).data;
   } catch (err) {
     return;
   }
-  const before = (snapshot.device && snapshot.device.settings) || {};
-  // The name of the row, the value the reset brings and the field of the
-  // settings it comes from.
-  const rows = [
-    ['HOLD', 'off', 'hold'],
-    ['Measure mode', 'normal', 'measure_mode_name'],
-    ['Difference mode', 'normal', 'difference_mode_name'],
-    ['Temperature unit', 'C', 'unit'],
-    ['Mains frequency', '50 Hz', 'mains_frequency_name'],
-    ['Sampling interval', '1 s', 'interval'],
-    ["The meter's Bluetooth", 'on', 'bluetooth'],
-  ];
+  const target = preview.target;
+  const before = preview.current || {};
+  const show = (field, value) => {
+    if (typeof value === 'boolean') return value ? 'on' : 'off';
+    if (field === 'interval') return value + ' s';
+    return String(value);
+  };
+  const names = {
+    hold: 'HOLD',
+    measure_mode_name: 'Measure mode',
+    difference_mode_name: 'Difference mode',
+    unit: 'Temperature unit',
+    mains_frequency_name: 'Mains frequency',
+    interval: 'Sampling interval',
+    bluetooth: "The meter's Bluetooth",
+    auto_power_off: 'Auto power off',
+  };
   const table = $('known-state-table');
   table.innerHTML = '';
-  rows.forEach(([name, target, field]) => {
+  Object.keys(target).forEach((field) => {
     const tr = document.createElement('tr');
     const th = document.createElement('th');
-    th.textContent = name;
+    th.textContent = names[field] || field;
     const td = document.createElement('td');
+    const wanted = show(field, target[field]);
     const current = before[field];
     td.textContent = (current === undefined || current === null)
-      ? '→ ' + target
-      : (String(current) === String(target)
-        ? 'already ' + target
-        : String(current) + ' → ' + target);
+      ? '→ ' + wanted
+      : (current === target[field]
+        ? 'already ' + wanted
+        : show(field, current) + ' → ' + wanted);
     tr.appendChild(th);
     tr.appendChild(td);
     table.appendChild(tr);

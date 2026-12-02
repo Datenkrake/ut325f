@@ -55,7 +55,6 @@ from ut325f.protocol import (  # noqa: F401
     checksum_ok,
     cmd_read_records_payload,
     cmd_recording_payload,
-    cmd_set_interval_payload,
     cmd_set_rtc_payload,
     cmd_set_setting_payload,
     decode_device_info,

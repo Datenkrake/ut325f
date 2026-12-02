@@ -29,6 +29,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ut325f import protocol as proto
+from ut325f import settings as settings_module
 from ut325f.link.serial_link import USB_ID, open_serial, read_frames
 
 
@@ -140,18 +141,15 @@ def main():
                        bytes([proto.CMD_RESET_SETTINGS]), wait=12.0)
             meter.step("read settings again", bytes([proto.CMD_READ_SETTING]))
         meter.step("interval = %d s" % args.interval,
-                   proto.cmd_set_interval_payload(args.interval))
+                   settings_module.write_payload("interval", args.interval))
         # The factory reset turns the auto power off on again: with it on
         # the meter switches itself off after ten minutes, and with the
         # meter off the USB link stops passing data.
-        block = bytearray(13)
         meter.step("auto power off off",
-                   proto.cmd_set_setting_payload(proto.SETTING_AUTO_POWER_OFF, block))
+                   settings_module.write_payload("auto_power_off", False))
         if not args.no_ble:
-            block = bytearray(13)
-            block[2] = 1
             meter.step("bluetooth on",
-                       proto.cmd_set_setting_payload(proto.SETTING_BLE, block))
+                       settings_module.write_payload("bluetooth", True))
         if not args.no_record:
             meter.step("start recording", proto.cmd_recording_payload(True))
 

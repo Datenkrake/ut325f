@@ -146,27 +146,19 @@ async def apply_target_state(device, interval=1, unit="C", hold=False,
         sends.append(bytes([protocol.CMD_READ_SETTING]))
         steps.append(("read the settings", "before"))
 
-    sends.append(protocol.cmd_set_setting_payload(
-        protocol.SETTING_HOLD,
-        settings_module.Settings().block_for("hold", 1 if hold else 0)))
+    sends.append(settings_module.write_payload("hold", hold))
     steps.append(("HOLD %s" % ("on" if hold else "off"), None))
 
     # The auto power off: with it on, the meter switches itself off after a
     # while - and with the meter off, the USB link stops passing data.
-    sends.append(protocol.cmd_set_setting_payload(
-        protocol.SETTING_AUTO_POWER_OFF,
-        settings_module.Settings().block_for(
-            "auto_power_off", 1 if auto_power_off else 0)))
+    sends.append(settings_module.write_payload("auto_power_off", auto_power_off))
     steps.append(("the auto power off %s" % ("on" if auto_power_off else "off"),
                   None))
 
-    sends.append(protocol.cmd_set_setting_payload(
-        protocol.SETTING_UNIT,
-        settings_module.Settings().block_for(
-            "unit", settings_module.unit_code(unit))))
+    sends.append(settings_module.write_payload("unit", unit))
     steps.append(("the unit %s" % unit, None))
 
-    sends.append(protocol.cmd_set_interval_payload(int(interval)))
+    sends.append(settings_module.write_payload("interval", interval))
     steps.append(("the interval = %d s" % int(interval), None))
 
     # The recording is started last: a meter that ignores the commands

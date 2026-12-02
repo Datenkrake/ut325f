@@ -774,15 +774,12 @@ def create_app(config=None, runtime=None):
         for field, value in body.items():
             if field not in settings_module.WRITABLE_FIELDS:
                 return {"ok": False, "detail": "%r cannot be written" % field}
-            if field == "interval" and int(value) < 1:
-                # The manual: with an interval of 00:00:00 the auto
-                # recording is switched off - and a meter that does not
-                # record does not report either.  The app needs the
-                # recording, so it does not write that.
-                return {"ok": False,
-                        "detail": "the interval has to be at least one second: "
-                                  "an interval of 0 switches the meter's auto "
-                                  "recording off"}
+            try:
+                # The settings module knows what the meter must not get
+                # (an interval of 0 switches its auto recording off).
+                settings_module.encode_value(field, value)
+            except (TypeError, ValueError) as exc:
+                return {"ok": False, "detail": str(exc)}
             values[field] = value
         if not values:
             return {"ok": True, "detail": "there was nothing to write", "data": {}}
@@ -846,6 +843,13 @@ def create_app(config=None, runtime=None):
         runtime._log("info", "the device recording was %sed" % action)
         await runtime.broadcast("device", runtime.device_state())
         return {"ok": True, "detail": "the recording was %sed" % action}
+
+    @app.get("/api/device/known-state")
+    async def api_device_known_state_preview():
+        """What the reset to the known state would change."""
+        return {"ok": True, "detail": "",
+                "data": {"target": recovery.KNOWN_STATE,
+                         "current": runtime.device_state().get("settings")}}
 
     @app.post("/api/device/known-state")
     async def api_device_known_state(body: dict = None):

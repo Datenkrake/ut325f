@@ -35,6 +35,21 @@ import time
 from . import settings as settings_module
 
 
+#: The settings of the known state, in the shape of ``Settings.to_dict()``:
+#: what the factory reset brings, plus what the sequence writes after it.
+#: The UI shows this table before the user confirms the reset.
+KNOWN_STATE = {
+    "hold": False,
+    "measure_mode_name": "normal",
+    "difference_mode_name": "normal",
+    "unit": "C",
+    "mains_frequency_name": "50 Hz",
+    "interval": 1,
+    "bluetooth": True,
+    "auto_power_off": False,
+}
+
+
 class RecoveryError(Exception):
     """The meter did not reach the known state."""
 

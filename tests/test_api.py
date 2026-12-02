@@ -184,6 +184,17 @@ def test_the_known_state_needs_a_confirmation(client):
     assert "confirmation" in body["detail"]
 
 
+def test_the_known_state_preview_compares_like_with_like(client):
+    """The preview carries the target in the shape of the settings, so a
+    field the meter already has is shown as "already", not as a change."""
+    data = client.get("/api/device/known-state").json()["data"]
+    target, current = data["target"], data["current"]
+    assert target["hold"] is False and target["bluetooth"] is True
+    if current is not None:
+        assert set(target) <= set(current)
+        assert type(current["hold"]) is type(target["hold"])
+
+
 def test_the_known_state_runs(client):
     body = client.post("/api/device/known-state", json={"confirm": True}).json()
     assert body["ok"] is True, body

@@ -13,6 +13,7 @@ import threading
 import time
 
 from .. import protocol
+from .. import settings as settings_module
 from .base import FrameBuffer, Link
 
 #: How fast the synthetic meter pushes its frames.
@@ -74,37 +75,13 @@ class SyntheticMeter:
 
     # -- helpers --------------------------------------------------------
 
+    def apply_setting(self, field, value):
+        """Take a written setting (a test overrides it to make a stubborn meter)."""
+        self.settings[field] = value
+
     def _settings_payload(self):
-        body = bytearray(16)
-        body[1] = self.settings["hold"]
-        body[2] = self.settings["bluetooth"]
-        body[3] = self.settings["auto_power_off"]
-        body[8] = self.settings["interval"]
-        body[9] = self.settings["measure_mode"]
-        body[10] = self.settings["unit"]
-        body[11] = self.settings["difference_mode"]
-        body[12] = self.settings["mains_frequency"]
-        return bytes([protocol.RESP_SETTING]) + bytes(body)
-
-    def _apply_setting(self, setting_id, block):
-        """Apply a 0x43 write to the settings.
-
-        The block layout follows the hardware: HOLD is block[1], Bluetooth
-        block[2], the auto power off block[3] and the interval a uint32 at
-        block[5:9].
-        """
-        if setting_id == protocol.SETTING_HOLD:
-            self.settings["hold"] = block[1]
-        elif setting_id == protocol.SETTING_BLE:
-            self.settings["bluetooth"] = block[2]
-        elif setting_id == protocol.SETTING_AUTO_POWER_OFF:
-            self.settings["auto_power_off"] = block[3]
-        elif setting_id == protocol.SETTING_INTERVAL:
-            self.settings["interval"] = struct.unpack_from(">I", block, 5)[0]
-        elif setting_id == protocol.SETTING_UNIT:
-            self.settings["unit"] = block[10]
-        elif setting_id == protocol.SETTING_MAINS:
-            self.settings["mains_frequency"] = block[12]
+        """The answer of 0x35, in the layout of :mod:`ut325f.settings`."""
+        return settings_module.Settings(**self.settings).encode()
 
     # -- the wire -------------------------------------------------------
 
@@ -132,8 +109,12 @@ class SyntheticMeter:
             out.append(bytes([protocol.RESP_FINISHED]))
             return out
         if command == protocol.CMD_SET_SETTING:
-            setting_id = struct.unpack_from(">H", payload, 1)[0]
-            self._apply_setting(setting_id, payload[3:16])
+            # The write is read with the layout the app writes it with; the
+            # layout itself is pinned by the bytes of the hardware in
+            # tests/test_settings.py.
+            field, value = settings_module.decode_write(payload)
+            if field is not None:
+                self.apply_setting(field, value)
             return []
         if command == protocol.CMD_RECORDING:
             self.recording = bool(payload[1])

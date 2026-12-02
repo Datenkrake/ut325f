@@ -26,6 +26,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ut325f import protocol as proto
+from ut325f import settings as settings_module
 from ut325f.link.serial_link import DEFAULT_PORT, open_serial, read_frames, resolve_port
 
 
@@ -132,16 +133,11 @@ def cmd_settings(args):
         if frame is None:
             print("no answer")
             return
-        body = proto.frame_body(frame)
+        settings = settings_module.Settings.decode(proto.frame_body(frame))
         print("device settings")
-        print("  hold            = %s" % (body[2] if len(body) > 2 else "?"))
-        print("  bluetooth       = %s" % (body[3] if len(body) > 3 else "?"))
-        print("  auto power off  = %s" % (body[4] if len(body) > 4 else "?"))
-        print("  interval (s)    = %s" % (body[9] if len(body) > 9 else "?"))
-        print("  measure mode    = %s" % (body[10] if len(body) > 10 else "?"))
-        print("  unit            = %s" % (body[11] if len(body) > 11 else "?"))
-        print("  difference mode = %s" % (body[12] if len(body) > 12 else "?"))
-        print("  raw             = %s" % body[1:].hex(" "))
+        for field, value in settings.to_dict().items():
+            print("  %-20s = %s" % (field, value))
+        print("  %-20s = %s" % ("raw", settings.raw[1:].hex(" ")))
 
 
 def cmd_count(args):
@@ -197,16 +193,14 @@ def cmd_stop(args):
 
 def cmd_interval(args):
     with Meter(args.port, args.verbose) as m:
-        m.send(proto.cmd_set_interval_payload(args.seconds_value))
+        m.send(settings_module.write_payload("interval", args.seconds_value))
         for frame in m.frames(args.seconds):
             print(describe(frame))
 
 
 def cmd_ble(args):
     with Meter(args.port, args.verbose) as m:
-        block = bytearray(13)
-        block[2] = 1 if args.state == "on" else 0
-        m.send(proto.cmd_set_setting_payload(proto.SETTING_BLE, block))
+        m.send(settings_module.write_payload("bluetooth", args.state == "on"))
         for frame in m.frames(args.seconds):
             print(describe(frame))
 

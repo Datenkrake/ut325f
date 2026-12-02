@@ -32,6 +32,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ut325f import protocol as proto
+from ut325f import settings as settings_module
 from ut325f.link.serial_link import open_serial, read_frames, resolve_port
 
 #: The setting ids the spike probes.
@@ -246,7 +247,7 @@ def _restore_interval(meter, interval):
     """Write the interval back - the one write that is always safe."""
     if interval is None:
         return
-    meter.send(proto.cmd_set_interval_payload(interval))
+    meter.send(settings_module.write_payload("interval", interval))
     time.sleep(0.5)
 
 

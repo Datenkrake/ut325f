@@ -15,6 +15,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ut325f import protocol as proto
+from ut325f import settings as settings_module
 from ut325f.link.serial_link import open_serial, read_frames, resolve_port
 
 
@@ -32,7 +33,7 @@ def main():
             now.tm_year, now.tm_mon, now.tm_mday,
             now.tm_hour, now.tm_min, now.tm_sec)),
         ("reset the settings", bytes([proto.CMD_RESET_SETTINGS])),
-        ("the interval = 1 s", proto.cmd_set_interval_payload(1)),
+        ("the interval = 1 s", settings_module.write_payload("interval", 1)),
         ("the meter's Bluetooth on", proto.cmd_set_setting_payload(
             proto.SETTING_BLE, bytes([0, 0, 1] + [0] * 10))),
         ("start the recording", proto.cmd_recording_payload(True)),

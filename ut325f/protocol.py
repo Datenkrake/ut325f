@@ -76,6 +76,7 @@ SETTING_HOLD = 0x0002
 SETTING_BLE = 0x0004
 SETTING_AUTO_POWER_OFF = 0x0008
 SETTING_INTERVAL = 0x0020       # value = seconds, uint32 BE at block[5:9]
+#: The value blocks of these ids are built by ut325f.settings.write_payload.
 SETTING_MEASURE_MODE = 0x0040
 SETTING_UNIT = 0x0080
 SETTING_DIFFERENCE_MODE = 0x0100
@@ -212,14 +213,6 @@ def cmd_set_setting_payload(setting_id, block):
     if len(block) != 13:
         raise ValueError("the 0x43 value block must be 13 bytes")
     return struct.pack(">B", CMD_SET_SETTING) + struct.pack(">H", setting_id) + bytes(block)
-
-
-def cmd_set_interval_payload(seconds):
-    """Payload that sets the storage/sampling interval to ``seconds``."""
-    seconds = max(0, min(int(seconds), 86400))
-    block = bytearray(13)
-    block[5:9] = seconds.to_bytes(4, "big")
-    return cmd_set_setting_payload(SETTING_INTERVAL, block)
 
 
 def cmd_recording_payload(start):

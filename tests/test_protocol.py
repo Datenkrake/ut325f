@@ -148,13 +148,6 @@ def test_blocks_for():
     assert proto.blocks_for(4439) == 139
 
 
-def test_cmd_set_interval_payload():
-    payload = proto.cmd_set_interval_payload(1)
-    assert payload[0] == proto.CMD_SET_SETTING
-    assert struct.unpack_from(">H", payload, 1)[0] == proto.SETTING_INTERVAL
-    assert struct.unpack_from(">I", payload, 3 + 5)[0] == 1
-
-
 def test_cmd_set_rtc_payload():
     # The year is encoded as (year - 2000), the same convention the record's
     # year byte uses; the meter keeps the byte it is given.

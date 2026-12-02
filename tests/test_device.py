@@ -135,7 +135,7 @@ def test_a_write_that_does_not_take_is_reported():
     """A field that does not take is reported - and the others still go out."""
 
     class Stubborn(SyntheticMeter):
-        def _apply_setting(self, setting_id, block):
+        def apply_setting(self, field, value):
             pass  # the meter ignores the write
 
     async def go():
@@ -192,7 +192,7 @@ def test_a_write_that_does_not_take_effect_is_an_error():
     """A read back that does not match must be reported, not ignored."""
 
     class Stubborn(SyntheticMeter):
-        def _apply_setting(self, setting_id, block):
+        def apply_setting(self, field, value):
             pass  # the meter ignores the write
 
     async def go():
