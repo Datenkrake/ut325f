@@ -14,14 +14,18 @@ Three transports implement this interface:
     A synthetic meter for the simulator mode and the tests.
 
 The blocking parts of a transport (reading a serial port, a D-Bus main loop)
-run in a worker thread and hand their frames to an asyncio queue, so the
-rest of the app stays single threaded and ordered.
+run in a worker thread.  They hand every frame to :meth:`Link.push_frame`,
+which moves it into the event loop: the counters, the ``on_frame`` callback
+and the frame queue are only ever touched there, so the rest of the app
+stays single threaded and ordered (ADR 2).
 
 The link also owns its own state machine:
 
     DISCONNECTED --connect--> CONNECTING --ok--> CONNECTED
-    CONNECTED --no frame for max(5s, 3x interval)--> STALE
+    CONNECTED --no frame for stale_after seconds--> STALE
+    STALE --a frame--> CONNECTED
     STALE --no frame for 10s more--> RECONNECTING --ok--> CONNECTED
+                                     (only when reopen_on_stale)
     any --exception--> ERROR --backoff--> RECONNECTING
 
 The reconnect backoff is 1, 2, 4, 8, 16 and 30 seconds and is reset after a
@@ -214,11 +218,18 @@ class Link:
     #: The name of the transport ("usb", "ble" or "simulator").
     transport = "?"
 
-    #: Whether a stale link is reopened.  A serial port that is open but
-    #: quiet is not broken - reopening it only puts the USB link under
-    #: strain, so the serial transport does not do it.  A Bluetooth link
-    #: does: the meter may have walked out of range.
+    #: Whether a stale link is reopened.  A serial port whose node is gone
+    #: fails its read and is reopened anyway; one that is open but quiet
+    #: has a meter behind it that is switched off, and reopening the port
+    #: does not switch it on.  A Bluetooth link is reopened: the meter may
+    #: have walked out of range.
     reopen_on_stale = True
+
+    #: How long the link may be silent before it counts as stale, in
+    #: seconds.  Generous, because "the meter only sends when the value
+    #: changes" was seen through the line-mode tty and is not settled yet
+    #: (PROTOCOL.md).
+    stale_after = 60.0
 
     def __init__(self, on_frame=None, on_state=None):
         self._loop = None
@@ -230,15 +241,10 @@ class Link:
         self._last_frame_at = None
         self._opened_at = None
         self._frame_count = 0
-        self._frame_times = deque(maxlen=200)
         self._measure_times = deque(maxlen=200)
-        self._raw_frames = deque(maxlen=200)
-        self._produced_times = deque(maxlen=200)
         self._supervisor = None
         self._closed = True
         self._backoff_index = 0
-        #: The sampling interval of the meter, used for the stale timeout.
-        self.interval = 1.0
 
     # -- state ----------------------------------------------------------
 
@@ -299,39 +305,15 @@ class Link:
         Only the measurement frames are counted - the answers to the
         commands are not part of the stream of readings.  ``None`` when
         there is nothing to count yet.
-
-        The frames of a burst arrive within a millisecond of each other, so
-        the span of the counted frames says nothing about the rate of the
-        meter.  The rate is then taken from the span of the *window*: the
-        frames were produced over that time, no matter when they arrived.
         """
         now = time.time()
         recent = [stamp for stamp in self._measure_times if now - stamp <= window]
         if len(recent) < 2:
             return None
         span = recent[-1] - recent[0]
-        if span < window / 20.0:
-            # The frames arrived in a burst: they were produced over the
-            # whole window, not within the millisecond they arrived in.
-            span = min(window, max(span, now - recent[0]))
-            if span <= 0:
-                return None
+        if span <= 0:
+            return None
         return (len(recent) - 1) / span
-
-    def stale_after(self):
-        """How long the link may be silent before it counts as stale.
-
-        The meter sends its frames in bursts - they pile up in the buffer of
-        the USB link and arrive together, sometimes with a long pause in
-        between.  The threshold is therefore generous: a link that was
-        talking a moment ago is not stale because it is quiet for a few
-        seconds.
-
-        The meter also only sends a frame when the measurement changes, so
-        a steady reading is quiet for minutes at a time.  That is not a
-        broken link - the meter is simply not saying anything.
-        """
-        return max(60.0, 10.0 * (self.interval or 1.0))
 
     def set_state(self, state, error=None):
         """Change the state and notify the listener."""
@@ -349,6 +331,24 @@ class Link:
     def notify_error(self, message):
         """Report that the transport died."""
         self.set_state(LinkState.ERROR, message)
+
+    def report_failure(self, message):
+        """Report a failure of the transport from its worker thread.
+
+        The state keeps its value and the error is set; the supervisor sees
+        the error and opens the transport again.
+        """
+        self._in_loop(lambda: self.set_state(self._state, message))
+
+    def _in_loop(self, callback):
+        """Run ``callback`` in the event loop of the link, from any thread."""
+        if self._loop is None:
+            callback()
+            return
+        try:
+            self._loop.call_soon_threadsafe(callback)
+        except RuntimeError:  # the loop is gone
+            pass
 
     # -- life cycle -----------------------------------------------------
 
@@ -416,24 +416,20 @@ class Link:
             await self._reconnect()
             return
         if self._state is LinkState.CONNECTED:
-            if silence is None or silence > self.stale_after():
-                # No frame since the link was opened, or none for a while:
-                # the meter is quiet.  That is not a broken transport, so the
-                # port is not torn down - the reset to the known state is
-                # what brings a quiet meter back.
+            if silence is None or silence > self.stale_after:
+                # No frame since the link was opened, or none for a while.
                 self.set_state(LinkState.STALE)
             return
         if self._state is LinkState.STALE:
-            if silence is not None and silence <= self.stale_after():
-                # The meter is talking again - it sends when the value
-                # changes, so a quiet link comes back on its own.
+            if silence is not None and silence <= self.stale_after:
+                # The meter is talking again.
                 self.set_state(LinkState.CONNECTED)
                 return
             if not self.reopen_on_stale:
                 # The transport is fine, the meter is quiet.  Wait for the
                 # user (or the device layer) to do something about it.
                 return
-            if silence is None or silence > self.stale_after() + 10.0:
+            if silence is None or silence > self.stale_after + 10.0:
                 await self._reconnect()
             return
         if self._state is LinkState.ERROR:
@@ -471,80 +467,36 @@ class Link:
         await self._write(frame)
 
     async def frames(self):
-        """Yield the frames the meter sends, one by one.
-
-        Every frame comes with the time the meter produced it, so the
-        consumer can place it correctly even when the frames arrive in a
-        burst.
-        """
+        """Yield ``(raw, received_at)`` for every frame the meter sends."""
         while True:
             item = await self._queue.get()
             if item is None:
                 return
             yield item
 
-    def push_frame(self, raw, produced_at=None):
-        """Hand a received frame to the consumer (called from a worker thread).
+    def push_frame(self, raw):
+        """Hand a received frame to the consumer, from any thread.
 
-        ``produced_at`` is the time the meter made the measurement.  It is
-        given when the frames arrive in a burst: the meter sends its frames
-        in packets, and all of them would otherwise land on the same point
-        of the graph.
+        The time is taken here, when the frame arrived; everything else
+        happens in the event loop.
         """
         now = time.time()
-        self._last_frame_at = now
+        self._in_loop(lambda: self._deliver(raw, now))
+
+    def _deliver(self, raw, received_at):
+        """Count a frame and queue it (in the event loop)."""
+        self._last_frame_at = received_at
         self._frame_count += 1
-        self._frame_times.append(now)
-        self._raw_frames.append(raw)
         if raw and raw[4:5] == bytes([protocol.RESP_MEASUREMENT]):
             # A measurement frame - the stream of readings.
-            self._measure_times.append(now)
+            self._measure_times.append(received_at)
         self._frame_arrived()
         if self._on_frame is not None:
             try:
                 self._on_frame(raw)
             except Exception:
                 pass
-        stamp = now if produced_at is None else produced_at
-        self._produced_times.append(stamp)
-        if self._loop is not None:
-            try:
-                self._loop.call_soon_threadsafe(self._queue.put_nowait, (raw, stamp))
-            except RuntimeError:  # the loop is gone
-                pass
-
-    def push_frames(self, frames, interval=None):
-        """Hand a burst of frames to the consumer.
-
-        The meter measures every ``interval`` seconds and sends the frames
-        in packets.  The frames of a burst were therefore produced one
-        interval apart, ending with the frame that arrived now - so they
-        get the times they would have had if they had come one by one.
-
-        The meter does not always measure that slowly.  While the
-        measurement changes it measures as fast as it can - a burst of 57
-        frames arrived within five seconds on 2026-12-02 - and then the
-        frames of a burst are a fraction of a second apart.  The rate the
-        link measured says how fast that is; the frames are never spread
-        further apart than the sampling interval, so a quiet meter keeps
-        its one frame per interval.
-        """
-        if not frames:
-            return
-        if interval is None:
-            interval = self.interval or 1.0
-        rate = self.rate()
-        if rate:
-            interval = min(interval, 1.0 / rate)
-        now = time.time()
-        count = len(frames)
-        for index, raw in enumerate(frames):
-            produced = now - (count - 1 - index) * interval
-            self.push_frame(raw, produced)
-
-    def _recent(self, count):
-        """The last frames with the times the meter made them."""
-        return list(zip(self._produced_times, self._raw_frames, strict=False))[-count:]
+        self._queue.put_nowait((raw, received_at))
 
     # -- to be implemented by the transports ----------------------------
 

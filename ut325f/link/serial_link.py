@@ -1,7 +1,7 @@
 """The meter's USB link: a CH340 serial port, read with the standard library.
 
-The meter pushes one 56-byte frame per second on its own; nothing has to be
-sent to make it talk.  The port is opened with :mod:`termios` (no pyserial)
+The meter pushes its 56-byte measurement frames on its own; nothing has to
+be sent to make it talk.  The port is opened with :mod:`termios` (no pyserial)
 and read in a worker thread, so the event loop is never blocked.
 """
 
@@ -103,9 +103,9 @@ class SerialLink(Link):
     """The USB transport."""
 
     transport = "usb"
-    # A quiet port is not a broken port: the meter may be in a state where
-    # it does not push frames (the clock badge, for example).  Reopening
-    # the port does not help there and it puts the USB link under strain.
+    # A quiet port is not a broken one: a node that is gone fails its read
+    # and is reopened anyway, and a meter that is switched off is not
+    # switched on by reopening the port.
     reopen_on_stale = False
 
     def __init__(self, port=DEFAULT_PORT, baud=BAUD, on_frame=None, on_state=None):
@@ -162,12 +162,7 @@ class SerialLink(Link):
             written += os.write(self._fd, frame[written:])
 
     def _read_loop(self):
-        """Read the port until the link is closed.
-
-        The meter sends its frames in packets, so one read often holds
-        several of them.  They are pushed as a burst, so the app can give
-        them the times the meter made them.
-        """
+        """Read the port until the link is closed (in the worker thread)."""
         buffer = self._buffer
         while not self._stop.is_set():
             try:
@@ -177,11 +172,10 @@ class SerialLink(Link):
                 continue
             except OSError:
                 if not self._stop.is_set():
-                    self.set_state(self.state, "the serial port disappeared")
+                    self.report_failure("the serial port disappeared")
                 return
             if not chunk:
                 time.sleep(0.02)
                 continue
-            frames = list(buffer.feed(chunk))
-            if frames:
-                self.push_frames(frames)
+            for frame in buffer.feed(chunk):
+                self.push_frame(frame)

@@ -112,7 +112,7 @@ def test_frame_buffer_rejects_a_broken_checksum():
 
 def test_the_simulator_produces_frames():
     async def run():
-        link = SimulatorLink(interval=0.02)
+        link = SimulatorLink(period=0.02)
         await link.open()
         try:
             frames = []
@@ -176,7 +176,7 @@ def test_a_link_that_reports_a_failure_opens_again():
     meter is something else - there the port is left alone.
     """
     async def run():
-        link = SimulatorLink(interval=0.02)
+        link = SimulatorLink(period=0.02)
         await link.open()
         try:
             link.set_state(link.state, "the serial port disappeared")
@@ -197,7 +197,7 @@ def test_a_quiet_link_comes_back_when_the_meter_sends_again():
     when the frames come back.
     """
     async def run():
-        link = SimulatorLink(interval=0.02)
+        link = SimulatorLink(period=0.02)
         await link.open()
         try:
             link.set_state(LinkState.STALE)
@@ -212,7 +212,7 @@ def test_a_quiet_link_comes_back_when_the_meter_sends_again():
 
 def test_the_link_state_follows_the_transport():
     async def run():
-        link = SimulatorLink(interval=0.02)
+        link = SimulatorLink(period=0.02)
         await link.open()
         state = link.state
         await link.close()
@@ -223,66 +223,38 @@ def test_the_link_state_follows_the_transport():
     assert closed is LinkState.DISCONNECTED
 
 
-def test_a_burst_is_placed_at_the_rate_the_meter_measures():
-    """The meter measures faster than its sampling interval now and then.
+def test_the_link_does_not_know_the_meters_settings():
+    """The sampling interval is a setting of the meter; the link only
+    stamps the frames with the time they arrived."""
+    from ut325f.link.base import Link
 
-    While the measurement changes it measures as fast as it can, and then
-    the frames of a burst are a fraction of a second apart.  They must not
-    be spread over the sampling interval - that would draw a burst of
-    readings as a slow line over nine seconds.
-    """
+    link = Link()
+    assert not hasattr(link, "interval")
+    link.push_frame(make_measurement_frame(21.25))
+    link.push_frame(make_measurement_frame(21.25))
+    stamps = []
+    while not link._queue.empty():
+        stamps.append(link._queue.get_nowait()[1])
+    assert len(stamps) == 2 and stamps[1] - stamps[0] < 0.5
+
+
+def test_a_frame_from_a_worker_thread_is_delivered_in_the_event_loop():
+    """The callbacks run in the loop, not in the reader thread (ADR 2)."""
+    seen = []
+
     async def run():
-        link = SimulatorLink(interval=10.0)
+        loop_thread = threading.get_ident()
+        link = SimulatorLink(period=0.02,
+                             on_frame=lambda raw: seen.append(
+                                 threading.get_ident() == loop_thread))
         await link.open()
         try:
-            # Twenty frames in two seconds: the meter reports at 10 Hz.
-            for _ in range(20):
-                link.push_frames([make_measurement_frame(21.25)])
-                await asyncio.sleep(0.1)
-            # A burst of ten frames: they were produced 0.1 s apart.
-            link.push_frames([make_measurement_frame(21.25) for _ in range(10)])
-            stamps = []
-            async for _raw, stamp in link.frames():
-                stamps.append(stamp)
-                if len(stamps) >= 30:
-                    break
-            return stamps[-10:]
+            await asyncio.sleep(0.2)
         finally:
             await link.close()
 
-    stamps = asyncio.run(run())
-    span = stamps[-1] - stamps[0]
-    # The sampling interval would make it nine seconds.
-    assert span < 2.0, span
-    assert span > 0.5, span
-
-
-def test_a_quiet_meter_keeps_the_sampling_interval():
-    """A meter that reports rarely keeps the frames one interval apart.
-
-    The frames of a burst were produced while it measured, and a meter
-    that measures once a second produced them one second apart.
-    """
-    async def run():
-        link = SimulatorLink(interval=10.0)
-        await link.open()
-        try:
-            # Two frames, ten seconds apart: the meter reports every 10 s.
-            link.push_frames([make_measurement_frame(21.25)])
-            await asyncio.sleep(10.1)
-            link.push_frames([make_measurement_frame(21.25)])
-            stamps = []
-            async for _raw, stamp in link.frames():
-                stamps.append(stamp)
-                if len(stamps) >= 2:
-                    break
-            return stamps
-        finally:
-            await link.close()
-
-    stamps = asyncio.run(run())
-    span = stamps[-1] - stamps[0]
-    assert span > 5.0, span
+    asyncio.run(run())
+    assert seen and all(seen)
 
 
 def test_the_serial_link_looks_the_node_up_when_it_opens_the_port(monkeypatch):
@@ -367,7 +339,7 @@ def test_a_write_to_a_closed_link_fails():
 def test_the_simulator_answers_the_commands():
     async def run():
         meter = SyntheticMeter(records=64)
-        link = SimulatorLink(meter=meter, interval=0.02)
+        link = SimulatorLink(meter=meter, period=0.02)
         device = Device(link)
         await device.start()
         try:

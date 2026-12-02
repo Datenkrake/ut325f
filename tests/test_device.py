@@ -16,7 +16,7 @@ def run(coro):
 
 async def make_device(meter=None):
     link = SimulatorLink(meter=meter if meter is not None else SyntheticMeter(),
-                         interval=0.02)
+                         period=0.02)
     device = Device(link, timeout=2.0)
     await device.start()
     return device
@@ -265,7 +265,7 @@ def test_the_live_frames_become_samples():
             if len(samples) >= 3:
                 three.set()
 
-        device = Device(SimulatorLink(meter=SyntheticMeter(), interval=0.02),
+        device = Device(SimulatorLink(meter=SyntheticMeter(), period=0.02),
                         timeout=2.0, on_sample=on_sample)
         await device.start()
         try:

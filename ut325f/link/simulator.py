@@ -16,8 +16,8 @@ from .. import protocol
 from .. import settings as settings_module
 from .base import FrameBuffer, Link
 
-#: How fast the synthetic meter pushes its frames.
-FRAME_INTERVAL = 1.0
+#: How often the synthetic meter pushes a frame, in seconds.
+FRAME_PERIOD = 1.0
 
 
 def make_measurement_frame(value=21.25, aux=None, probe=(True, False, False, False),
@@ -157,10 +157,11 @@ class SimulatorLink(Link):
 
     transport = "simulator"
 
-    def __init__(self, meter=None, interval=FRAME_INTERVAL, on_frame=None, on_state=None):
+    def __init__(self, meter=None, period=FRAME_PERIOD, on_frame=None, on_state=None):
         super().__init__(on_frame=on_frame, on_state=on_state)
         self.meter = meter if meter is not None else SyntheticMeter()
-        self.interval = interval
+        #: How often a frame is pushed - not the meter's sampling interval.
+        self.period = period
         self._thread = None
         self._stop = threading.Event()
         self._buffer = FrameBuffer()
@@ -187,7 +188,7 @@ class SimulatorLink(Link):
 
     def _run(self):
         while not self._stop.is_set():
-            time.sleep(self.interval)
+            time.sleep(self.period)
             if self._stop.is_set():
                 return
             self.push_frame(self.meter.frame())

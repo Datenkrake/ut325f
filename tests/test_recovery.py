@@ -27,7 +27,7 @@ def run(coro):
 
 
 async def make_device(meter):
-    link = SimulatorLink(meter=meter, interval=0.05)
+    link = SimulatorLink(meter=meter, period=0.05)
     device = Device(link, timeout=0.5)
     await device.start()
     return device
