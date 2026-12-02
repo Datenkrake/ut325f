@@ -23,11 +23,12 @@ from fastapi.staticfiles import StaticFiles
 from .. import history as history_module
 from .. import records as records_module
 from .. import recovery
+from .. import settings as settings_module
 from .. import target as target_module
 from ..device import Device, DeviceError
 from ..link.base import LinkError, LinkState
 from ..link.ble_link import find_meter as ble_find_meter
-from ..link.serial_link import SerialLink, resolve_port
+from ..link.serial_link import SerialLink
 from ..link.simulator import SimulatorLink
 from . import mqtt as mqtt_module
 from . import report as report_module
@@ -195,8 +196,11 @@ class Runtime:
                 address = ble_find_meter() or ""
             return BleLink(address, on_frame=self._on_frame)
         if transport == "usb":
-            port = resolve_port(self.config.get("link", "port", "/dev/ttyUSB0"))
-            return SerialLink(port, self.config.get("link", "baud", 115200),
+            # The node is not resolved here: the link looks it up every
+            # time it opens the port, because the meter re-enumerates
+            # when the cable is plugged in again.
+            return SerialLink(self.config.get("link", "port", "/dev/ttyUSB0"),
+                              self.config.get("link", "baud", 115200),
                               on_frame=self._on_frame)
         raise ValueError("unknown transport %r" % (transport,))
 
@@ -766,30 +770,44 @@ def create_app(config=None, runtime=None):
             return {"ok": False,
                     "detail": "the control is only available over USB - the "
                               "Bluetooth link is read only"}
-        applied = {}
+        values = {}
+        for field, value in body.items():
+            if field not in settings_module.WRITABLE_FIELDS:
+                return {"ok": False, "detail": "%r cannot be written" % field}
+            if field == "interval" and int(value) < 1:
+                # The manual: with an interval of 00:00:00 the auto
+                # recording is switched off - and a meter that does not
+                # record does not report either.  The app needs the
+                # recording, so it does not write that.
+                return {"ok": False,
+                        "detail": "the interval has to be at least one second: "
+                                  "an interval of 0 switches the meter's auto "
+                                  "recording off"}
+            values[field] = value
+        if not values:
+            return {"ok": True, "detail": "there was nothing to write", "data": {}}
         try:
-            for field, value in body.items():
-                if field not in ("hold", "bluetooth", "auto_power_off",
-                                 "interval", "unit"):
-                    return {"ok": False, "detail": "%r cannot be written" % field}
-                if field == "interval":
-                    settings = await runtime.device.set_interval(int(value))
-                elif field == "unit":
-                    settings = await runtime.device.set_unit(value)
-                elif field == "hold":
-                    settings = await runtime.device.set_hold(bool(value))
-                elif field == "auto_power_off":
-                    settings = await runtime.device.set_auto_power_off(bool(value))
-                else:
-                    settings = await runtime.device.set_bluetooth(bool(value))
-                applied[field] = value
-                runtime._state["settings"] = settings.to_dict()
-        except (DeviceError, ValueError) as exc:
+            # Every field is written and the settings are read back once:
+            # the meter answers a command with the next burst of the stream,
+            # so a read after every write would cost a burst per write.
+            settings, problems = await runtime.device.write_settings(
+                values, timeout=runtime._command_timeout())
+        except (DeviceError, LinkError, ValueError) as exc:
             runtime._log("error", "the settings write failed: %s" % exc)
-            return {"ok": False, "detail": str(exc), "data": applied}
-        runtime._log("info", "the settings were changed: %s" % applied)
+            return {"ok": False, "detail": str(exc), "data": values}
+        if settings is not None:
+            runtime._state["settings"] = settings.to_dict()
+        runtime._log("info", "the settings were changed: %s" % values)
         await runtime.broadcast("device", runtime.device_state())
-        return {"ok": True, "detail": "the settings were changed", "data": applied}
+        if problems:
+            # The writes went out, but the meter did not take them (or did
+            # not answer at all) - so the state of the meter is unknown.
+            detail = "; ".join(problems)
+            runtime._log("error", "the settings write failed: %s" % detail)
+            if settings is None:
+                runtime._state["settings"] = None
+            return {"ok": False, "detail": detail, "data": values}
+        return {"ok": True, "detail": "the settings were changed", "data": values}
 
     @app.post("/api/device/clock")
     async def api_device_clock(body: dict = None):

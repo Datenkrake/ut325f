@@ -102,6 +102,24 @@ def test_the_recording_is_started_last():
     assert commands[0] == proto.CMD_SET_RTC
 
 
+def test_the_app_knows_that_the_recording_runs():
+    """The target state starts the recording - the UI has to show it.
+
+    The flag of the device is what the UI reads, so it has to be set when
+    the recording is started as part of the batch.
+    """
+    async def go():
+        meter = SyntheticMeter()
+        device = await make_device(meter)
+        try:
+            await apply_target_state(device)
+            return device.recording
+        finally:
+            await device.stop()
+
+    assert run(go()) is True
+
+
 def test_the_blind_path_sends_the_writes_without_a_read_back():
     """A meter that does not answer still gets the writes."""
 

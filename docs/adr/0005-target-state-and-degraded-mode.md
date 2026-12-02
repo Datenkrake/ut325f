@@ -68,7 +68,6 @@ command that is sent during a stall is lost.
 writes without waiting for an answer.  It is used when the link goes quiet:
 the writes go out, the app does not wait and the frames are expected to come
 back.  The report then says "sent, not verified".
-
 **The degraded mode.**  When the meter does not answer:
 
 - the connect still succeeds and the cyclic read keeps running,
@@ -79,9 +78,29 @@ back.  The report then says "sent, not verified".
 - the UI shows the flag next to the link state.
 
 The state of the meter is read in the **background**: the answer of a
-command can take half a minute, and the readings must not wait for it.  The
-commands themselves are patient (`link.command_timeout`, 30 s by default) -
+command can take half a minute, and the readings must not wait for it.
+The commands themselves are patient (`link.command_timeout`, 30 s by default) -
 a timeout of 5 s gives up before the answer has even left the meter.
+
+## The settings that the UI writes
+
+The settings panel is a view of the meter, but it is also an input: the
+user changes a field and applies it.  Three rules make that work.
+
+**Only the fields the user changed are written.**  The other fields may be
+a guess - when the meter does not answer, the panel shows that its state is
+unknown, and a guess must not be written to the meter.
+
+**The writes go out in one batch and the settings are read back once** -
+the same way the target state does it.  A read after every write would
+cost a burst of the stream per write, and a burst can take half a minute.
+
+**A field the user is editing is not overwritten by an incoming state.**
+The state arrives every few seconds, and a panel that is refreshed from it
+loses the edit before it can be applied.  The panel follows the state again
+when the write is through, and a *Revert* button puts the state of the
+meter back into the fields.
+
 
 ## Consequences
 
@@ -92,6 +111,8 @@ a timeout of 5 s gives up before the answer has even left the meter.
   log - the readings keep coming in.
 - The state of the meter can be wrong for a while (the blind path writes
   without a read back).  The report says so, and the next retry verifies it.
+- A settings write that does not take is reported per field, and the meter
+  keeps the values it has - the panel shows them again.
 - The target state is USB only.  Over Bluetooth the control is read only
   (ADR 3).
 

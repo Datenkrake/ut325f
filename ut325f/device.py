@@ -127,9 +127,15 @@ class Device:
         """Wait until the link is delivering frames.
 
         The USB link stalls now and then, and a command that is sent during
-        a stall is lost - the meter simply does not see it.  The meter
-        pushes its measurement frames all the time, so a frame that arrived
-        a moment ago means the link is awake and the command has a chance.
+        a stall is lost - the meter simply does not see it.  A frame that
+        arrived a moment ago means the link is awake and the command has a
+        chance.
+
+        The meter does not push frames all the time: it pushes them when
+        the measurement changes (and it sleeps otherwise), so a quiet link
+        is often the meter asleep and not a stalled one.  A command that is
+        sent to a sleeping meter is not lost - the meter answers it when it
+        wakes up.
 
         Returns True when the link is awake.
         """
@@ -355,6 +361,50 @@ class Device:
         payload = settings_module.Settings().payload_for(field, value)
         await self.send(payload)
 
+    async def write_settings(self, values, timeout=None):
+        """Write several settings and read them back once.
+
+        The writes go out together and the settings are read back once, the
+        same way the target state does it: the meter answers a command when
+        the next burst of the stream arrives, so a read after every write
+        would cost a burst per write - and a burst can take half a minute.
+
+        Returns ``(settings, problems)``: the settings as they were read
+        back (``None`` when the meter did not answer) and the fields that
+        did not take the value that was written.  Every write goes out, also
+        when the meter stays silent - one field that does not take must not
+        keep the others from being written.
+        """
+        payloads = []
+        wanted = {}
+        for field, value in values.items():
+            encoded = settings_module.encode_value(field, value)
+            payloads.append(settings_module.Settings().payload_for(field, encoded))
+            wanted[field] = encoded
+        if not payloads:
+            return self._settings, []
+        # The read is part of the batch: the meter only answers a command
+        # that it was asked.
+        payloads.append(bytes([protocol.CMD_READ_SETTING]))
+        answers = await self.exchange(payloads, [protocol.RESP_SETTING],
+                                       timeout=timeout)
+        frame = answers[0] if answers else None
+        if frame is None:
+            return None, ["the meter did not answer the command 0x%02x"
+                          % protocol.CMD_READ_SETTING]
+        updated = settings_module.Settings.decode(frame.body)
+        self._settings = updated
+        self._unit = settings_module.unit_name(updated.unit)
+        problems = []
+        for field, encoded in wanted.items():
+            current = updated.get(field)
+            if current != encoded:
+                problems.append(
+                    "the meter did not take the new %s (wanted %s, it still has %s)"
+                    % (field, settings_module.value_of(field, encoded),
+                       settings_module.value_of(field, current)))
+        return updated, problems
+
     async def set_interval(self, seconds, timeout=None):
         """Set the storage/sampling interval in seconds."""
         return await self.write_setting("interval", int(seconds), timeout=timeout)
@@ -398,6 +448,15 @@ class Device:
         """Stop the device recording."""
         await self.send(protocol.cmd_recording_payload(False))
         self._recording = False
+
+    def note_recording(self, recording):
+        """The device recording was started or stopped by the app.
+
+        The target state starts the recording as part of its batch, so the
+        flag has to be set here - otherwise the UI says "stopped" while the
+        meter records.
+        """
+        self._recording = bool(recording)
 
     @property
     def recording(self):

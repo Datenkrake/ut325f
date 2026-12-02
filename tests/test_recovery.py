@@ -97,6 +97,27 @@ def test_the_reset_works_on_a_meter_that_answers():
     assert meter.recording is True
 
 
+def test_the_auto_power_off_is_turned_off_again():
+    """The factory reset turns the auto power off on.
+
+    With it on the meter switches itself off after ten minutes, and with
+    the meter off the USB link stops passing data - so the reset has to
+    turn it off again.
+    """
+    async def go():
+        meter = SyntheticMeter()
+        device = await make_device(meter)
+        try:
+            return await reset_to_known_state(device), meter
+        finally:
+            await device.stop()
+
+    result, meter = run(go())
+    # The factory default of the meter has the auto power off on.
+    assert meter.settings["auto_power_off"] == 0
+    assert result.final.auto_power_off == 0
+
+
 def test_the_reads_are_tolerated_but_reported():
     """A meter that answers the reads but not the settings still gets reset."""
     class HalfSilent(SyntheticMeter):

@@ -29,7 +29,22 @@ const state = {
   downloadJob: null,
   pollTimer: null,
   lastSample: null,
+  /* The state of the meter as it was last received and the fields the
+   * user has touched.  A field the user touched is never overwritten by an
+   * incoming state - otherwise the edit is gone before it can be applied. */
+  device: null,
+  edited: new Set(),
 };
+
+/* The settings the UI can write: the id of the control, the name of the
+ * field in the settings and how the value is read and written. */
+const SETTINGS_FIELDS = [
+  { id: 'set-hold', field: 'hold', read: (el) => el.checked, write: (el, v) => { el.checked = !!v; }, unknown: false },
+  { id: 'set-ble', field: 'bluetooth', read: (el) => el.checked, write: (el, v) => { el.checked = !!v; }, unknown: false },
+  { id: 'set-poweroff', field: 'auto_power_off', read: (el) => el.checked, write: (el, v) => { el.checked = !!v; }, unknown: false },
+  { id: 'set-interval', field: 'interval', read: (el) => Number(el.value), write: (el, v) => { el.value = v; }, unknown: '' },
+  { id: 'set-unit', field: 'unit', read: (el) => el.value, write: (el, v) => { el.value = v; }, unknown: 'C' },
+];
 
 /* ------------------------------------------------------------------ utils */
 
@@ -312,13 +327,19 @@ function applyLink(link) {
         + (link.error || 'unknown reason')
         + ' - unplug the meter and plug it in again, or switch the transport.';
     } else if (link.transport === 'usb') {
-      $('stale-text').textContent = 'The meter is not sending frames. It only '
-        + 'sends them when the measurement changes, so a steady reading is '
-        + 'quiet for a while - touch the probe and the readings come back. '
-        + 'If the meter has switched itself off (the auto power off after ten '
-        + 'minutes without a button press), switch it on and unplug the USB '
-        + 'cable: the CH340 in the meter stops passing data when the meter '
-        + 'is off. The reset below is the other way out.';
+      $('stale-text').textContent = 'The meter is not sending frames. Two '
+        + 'different states look the same from here. If the display and the '
+        + 'buttons still work, the meter is asleep: it reports only when the '
+        + 'measurement changes, and the answers to the commands travel with '
+        + 'those frames - touch the probe and the readings and the answers '
+        + 'come back. If the display is dark and the buttons do nothing (not '
+        + 'even the backlight), the meter has switched itself off (the auto '
+        + 'power off after ten minutes without a button press): switch it on '
+        + 'and unplug the USB cable, because the CH340 in the meter stops '
+        + 'passing data when the meter is off. It reports continuously (about '
+        + '2.8 frames a second) only in its timing measurement mode, the one '
+        + 'that shows "MAX" on the display - and then it does not answer the '
+        + 'commands either. The reset below is the other way out.';
     } else {
       $('stale-text').textContent = 'The meter is not sending frames over '
         + 'Bluetooth. It may be out of range or asleep - the reset below is '
@@ -332,6 +353,7 @@ function applyLink(link) {
 
 function applyDevice(device) {
   if (!device) return;
+  state.device = device;
 
   // The meter does not answer: the readings still come in, but the state of
   // the meter is unknown.
@@ -345,27 +367,29 @@ function applyDevice(device) {
   }
 
   const settings = device.settings;
+  SETTINGS_FIELDS.forEach((spec) => {
+    // A field the user has touched keeps its value - the incoming state
+    // must not wipe the edit that is about to be applied.
+    if (state.edited.has(spec.field)) return;
+    const el = $(spec.id);
+    if (settings) {
+      spec.write(el, settings[spec.field]);
+    } else {
+      // The settings are unknown - a stale value would be a lie.
+      spec.write(el, spec.unknown);
+    }
+  });
   if (settings) {
-    $('set-hold').checked = settings.hold;
-    $('set-ble').checked = settings.bluetooth;
-    $('set-poweroff').checked = settings.auto_power_off;
-    $('set-interval').value = settings.interval;
-    $('set-unit').value = settings.unit;
     $('ro-measure').textContent = settings.measure_mode_name;
     $('ro-difference').textContent = settings.difference_mode_name;
     $('ro-mains').textContent = settings.mains_frequency_name;
     state.unit = settings.unit;
   } else {
-    // The settings are unknown - a stale value would be a lie.
-    $('set-hold').checked = false;
-    $('set-ble').checked = false;
-    $('set-poweroff').checked = false;
-    $('set-interval').value = '';
-    $('set-unit').value = 'C';
     $('ro-measure').textContent = 'unknown';
     $('ro-difference').textContent = 'unknown';
     $('ro-mains').textContent = 'unknown';
   }
+  updateSettingsHint(device);
   const record = $('record-state');
   if (device.recording) {
     record.textContent = 'recording';
@@ -377,6 +401,35 @@ function applyDevice(device) {
   if (device.record_count !== null && device.record_count !== undefined) {
     $('record-count').textContent = device.record_count;
   }
+}
+
+/* What the settings panel says about itself: the changes that are not
+ * applied yet and the state of the meter. */
+function updateSettingsHint(device) {
+  const hint = $('settings-hint');
+  const parts = [];
+  if (state.edited.size) {
+    const names = SETTINGS_FIELDS
+      .filter((spec) => state.edited.has(spec.field))
+      .map((spec) => spec.field);
+    parts.push('not applied yet: ' + names.join(', '));
+  }
+  if (device && device.degraded) {
+    parts.push('the meter does not answer - its state is unknown, so only '
+      + 'the fields you change are written');
+  }
+  hint.textContent = parts.join(' - ');
+  hint.classList.toggle('hidden', parts.length === 0);
+}
+
+/* The values the user changed - only those are written to the meter. */
+function editedSettings() {
+  const values = {};
+  SETTINGS_FIELDS.forEach((spec) => {
+    if (!state.edited.has(spec.field)) return;
+    values[spec.field] = spec.read($(spec.id));
+  });
+  return values;
 }
 
 function applyConfig(config) {
@@ -521,19 +574,44 @@ function wireUp() {
   $('btn-error-dismiss').addEventListener('click', clearError);
 
   // -- the settings
-  $('btn-apply-settings').addEventListener('click', async () => {
-    const body = {
-      hold: $('set-hold').checked,
-      bluetooth: $('set-ble').checked,
-      auto_power_off: $('set-poweroff').checked,
-      interval: Number($('set-interval').value),
-      unit: $('set-unit').value,
+  // A field the user touches is marked as edited: an incoming state does
+  // not overwrite it any more, so the edit survives until it is applied.
+  SETTINGS_FIELDS.forEach((spec) => {
+    const el = $(spec.id);
+    const mark = () => {
+      state.edited.add(spec.field);
+      updateSettingsHint(state.device);
     };
+    el.addEventListener('input', mark);
+    el.addEventListener('change', mark);
+  });
+  $('btn-apply-settings').addEventListener('click', async () => {
+    // Only the fields the user changed are written - the rest of the form
+    // may be a guess when the meter does not answer.
+    const values = editedSettings();
+    if (!Object.keys(values).length) {
+      showError('nothing was changed');
+      return;
+    }
+    const button = $('btn-apply-settings');
+    button.disabled = true;
+    button.textContent = 'Applying ...';
     try {
-      await post('/api/device/settings', body);
+      await post('/api/device/settings', values);
       clearError();
+      // The meter has the values now, so the form may follow the state.
+      state.edited.clear();
       await refreshSnapshot();
-    } catch (err) { /* the banner shows it */ }
+    } catch (err) {
+      // The banner shows it; the values the user chose stay in the form.
+    } finally {
+      button.disabled = false;
+      button.textContent = 'Apply the settings';
+    }
+  });
+  $('btn-revert-settings').addEventListener('click', () => {
+    state.edited.clear();
+    if (state.device) applyDevice(state.device);
   });
   $('btn-set-clock').addEventListener('click', async () => {
     try {
@@ -552,8 +630,9 @@ function wireUp() {
   // -- the known state
   $('btn-known-state').addEventListener('click', showKnownStateDialog);
   $('btn-stale-reset').addEventListener('click', showKnownStateDialog);
-  $('btn-known-state-confirm').addEventListener('click', async (event) => {
-    event.preventDefault();
+  $('dlg-known-state-cancel').addEventListener('click',
+                                               () => $('dlg-known-state').close());
+  $('btn-known-state-confirm').addEventListener('click', async () => {
     await runKnownState();
   });
 
@@ -587,8 +666,7 @@ function wireUp() {
     $('erase-confirm').value = '';
     $('dlg-erase').showModal();
   });
-  $('btn-erase-confirm').addEventListener('click', async (event) => {
-    event.preventDefault();
+  $('btn-erase-confirm').addEventListener('click', async () => {
     if ($('erase-confirm').value !== 'ERASE') {
       showError('the confirmation has to be exactly ERASE');
       return;
@@ -600,6 +678,7 @@ function wireUp() {
       await refreshSnapshot();
     } catch (err) { /* the banner shows it */ }
   });
+  $('dlg-erase-cancel').addEventListener('click', () => $('dlg-erase').close());
 
   // -- MQTT
   $('btn-mqtt-save').addEventListener('click', async () => {
@@ -669,23 +748,25 @@ async function showKnownStateDialog() {
     return;
   }
   const before = (snapshot.device && snapshot.device.settings) || {};
+  // The name of the row, the value the reset brings and the field of the
+  // settings it comes from.
   const rows = [
-    ['HOLD', 'off'],
-    ['Measure mode', 'normal'],
-    ['Difference mode', 'normal'],
-    ['Temperature unit', 'C'],
-    ['Mains frequency', '50 Hz'],
-    ['Sampling interval', '1 s'],
-    ["The meter's Bluetooth", 'on'],
+    ['HOLD', 'off', 'hold'],
+    ['Measure mode', 'normal', 'measure_mode_name'],
+    ['Difference mode', 'normal', 'difference_mode_name'],
+    ['Temperature unit', 'C', 'unit'],
+    ['Mains frequency', '50 Hz', 'mains_frequency_name'],
+    ['Sampling interval', '1 s', 'interval'],
+    ["The meter's Bluetooth", 'on', 'bluetooth'],
   ];
   const table = $('known-state-table');
   table.innerHTML = '';
-  rows.forEach(([name, target]) => {
+  rows.forEach(([name, target, field]) => {
     const tr = document.createElement('tr');
     const th = document.createElement('th');
     th.textContent = name;
     const td = document.createElement('td');
-    const current = before[name.toLowerCase().replace(/[' ]/g, '_')];
+    const current = before[field];
     td.textContent = (current === undefined || current === null)
       ? '→ ' + target
       : (String(current) === String(target)

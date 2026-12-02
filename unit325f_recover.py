@@ -14,6 +14,7 @@ Sequence used (all confirmed against the vendor app):
     0x3b            reset the settings (keeps the stored records)
     0x35            read the settings again
     0x43 00 20 ..   set the storage/sampling interval to 1 second
+    0x43 00 08 ..   turn the meter's auto power off off (the reset turns it on)
     0x43 00 04 ..   turn the meter's Bluetooth back on (the reset turns it off)
     0x45 01         start recording
 
@@ -140,6 +141,12 @@ def main():
             meter.step("read settings again", bytes([proto.CMD_READ_SETTING]))
         meter.step("interval = %d s" % args.interval,
                    proto.cmd_set_interval_payload(args.interval))
+        # The factory reset turns the auto power off on again: with it on
+        # the meter switches itself off after ten minutes, and with the
+        # meter off the USB link stops passing data.
+        block = bytearray(13)
+        meter.step("auto power off off",
+                   proto.cmd_set_setting_payload(proto.SETTING_AUTO_POWER_OFF, block))
         if not args.no_ble:
             block = bytearray(13)
             block[2] = 1

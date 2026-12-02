@@ -520,11 +520,22 @@ class Link:
         in packets.  The frames of a burst were therefore produced one
         interval apart, ending with the frame that arrived now - so they
         get the times they would have had if they had come one by one.
+
+        The meter does not always measure that slowly.  While the
+        measurement changes it measures as fast as it can - a burst of 57
+        frames arrived within five seconds on 2026-12-02 - and then the
+        frames of a burst are a fraction of a second apart.  The rate the
+        link measured says how fast that is; the frames are never spread
+        further apart than the sampling interval, so a quiet meter keeps
+        its one frame per interval.
         """
         if not frames:
             return
         if interval is None:
             interval = self.interval or 1.0
+        rate = self.rate()
+        if rate:
+            interval = min(interval, 1.0 / rate)
         now = time.time()
         count = len(frames)
         for index, raw in enumerate(frames):

@@ -112,6 +112,9 @@ class SerialLink(Link):
         super().__init__(on_frame=on_frame, on_state=on_state)
         self.port = port
         self.baud = baud
+        #: The node that was opened - the meter re-enumerates when it is
+        #: plugged in again, so it is not the same every time.
+        self.path = None
         self._fd = None
         self._thread = None
         self._stop = threading.Event()
@@ -119,14 +122,19 @@ class SerialLink(Link):
 
     async def _open(self):
         self._stop.clear()
+        # The node is looked up every time the port is opened: the meter
+        # re-enumerates as ttyUSB0/ttyUSB1 when the cable is plugged in
+        # again, and a node that was resolved once is a dead end after
+        # that.
+        self.path = resolve_port(self.port)
         try:
-            self._fd = await asyncio.to_thread(open_serial, self.port, self.baud)
+            self._fd = await asyncio.to_thread(open_serial, self.path, self.baud)
         except PermissionError as exc:
             raise LinkError(
                 "cannot open %s: %s - add your user to the 'dialout' group"
-                % (self.port, exc)) from exc
+                % (self.path, exc)) from exc
         except OSError as exc:
-            raise LinkError("cannot open %s: %s" % (self.port, exc)) from exc
+            raise LinkError("cannot open %s: %s" % (self.path, exc)) from exc
         self._thread = threading.Thread(target=self._read_loop, name="ut325f-serial",
                                         daemon=True)
         self._thread.start()

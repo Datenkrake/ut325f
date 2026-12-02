@@ -189,6 +189,12 @@ async def apply_target_state(device, interval=1, unit="C", hold=False,
         answers = []
         error = str(exc)
 
+    if record and error is None:
+        # The app started the recording, so it has to know about it - the
+        # UI shows it.  The command is the last one of the batch, so it
+        # only went out when nothing failed before it.
+        device.note_recording(True)
+
     settings = []
     for answer in answers:
         if answer is None:

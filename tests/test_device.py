@@ -91,6 +91,87 @@ def test_write_a_setting_and_read_it_back():
     assert meter_settings["interval"] == 3
 
 
+def test_several_settings_are_written_with_one_read_back():
+    """The writes go out together and the settings are read back once.
+
+    The meter answers a command with the next burst of the stream, so a
+    read after every write would cost a burst per write.
+    """
+    class CountingMeter(SyntheticMeter):
+        """A meter that counts the settings reads."""
+
+        def __init__(self):
+            super().__init__()
+            self.reads = 0
+
+        def handle(self, payload):
+            if payload[0] == proto.CMD_READ_SETTING:
+                self.reads += 1
+            return super().handle(payload)
+
+    async def go():
+        meter = CountingMeter()
+        device = await make_device(meter)
+        try:
+            updated, problems = await device.write_settings(
+                {"interval": 4, "unit": "F", "hold": True})
+            return updated, problems, meter
+        finally:
+            await device.stop()
+
+    updated, problems, meter = run(go())
+    assert problems == []
+    assert updated.interval == 4
+    assert updated.unit == 1
+    assert updated.hold == 1
+    assert meter.settings["interval"] == 4
+    assert meter.settings["unit"] == 1
+    assert meter.settings["hold"] == 1
+    # One read for the whole batch.
+    assert meter.reads == 1
+
+
+def test_a_write_that_does_not_take_is_reported():
+    """A field that does not take is reported - and the others still go out."""
+
+    class Stubborn(SyntheticMeter):
+        def _apply_setting(self, setting_id, block):
+            pass  # the meter ignores the write
+
+    async def go():
+        meter = Stubborn()
+        device = await make_device(meter)
+        try:
+            return await device.write_settings({"interval": 9, "unit": "F"}), meter
+        finally:
+            await device.stop()
+
+    (updated, problems), meter = run(go())
+    assert updated is not None
+    assert len(problems) == 2
+    assert all("interval" in problem or "unit" in problem for problem in problems)
+
+
+def test_a_meter_that_does_not_answer_reports_the_write():
+    """A silent meter must not raise - the writes went out anyway."""
+
+    class Silent(SyntheticMeter):
+        def handle(self, payload):
+            return []
+
+    async def go():
+        device = await make_device(Silent())
+        try:
+            return await device.write_settings({"interval": 9}, timeout=0.2)
+        finally:
+            await device.stop()
+
+    updated, problems = run(go())
+    assert updated is None
+    assert problems
+    assert "0x35" in problems[0]
+
+
 def test_write_the_unit():
     async def go():
         meter = SyntheticMeter()

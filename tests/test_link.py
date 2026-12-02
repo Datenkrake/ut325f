@@ -11,8 +11,8 @@ import pytest
 
 from ut325f import protocol as proto
 from ut325f.device import Device
-from ut325f.link.base import FrameBuffer, LinkError, LinkState
 from ut325f.link import serial_link
+from ut325f.link.base import FrameBuffer, LinkError, LinkState
 from ut325f.link.serial_link import SerialLink
 from ut325f.link.simulator import SimulatorLink, SyntheticMeter, make_measurement_frame
 
@@ -221,6 +221,100 @@ def test_the_link_state_follows_the_transport():
     opened, closed = asyncio.run(run())
     assert opened is LinkState.CONNECTED
     assert closed is LinkState.DISCONNECTED
+
+
+def test_a_burst_is_placed_at_the_rate_the_meter_measures():
+    """The meter measures faster than its sampling interval now and then.
+
+    While the measurement changes it measures as fast as it can, and then
+    the frames of a burst are a fraction of a second apart.  They must not
+    be spread over the sampling interval - that would draw a burst of
+    readings as a slow line over nine seconds.
+    """
+    async def run():
+        link = SimulatorLink(interval=10.0)
+        await link.open()
+        try:
+            # Twenty frames in two seconds: the meter reports at 10 Hz.
+            for _ in range(20):
+                link.push_frames([make_measurement_frame(21.25)])
+                await asyncio.sleep(0.1)
+            # A burst of ten frames: they were produced 0.1 s apart.
+            link.push_frames([make_measurement_frame(21.25) for _ in range(10)])
+            stamps = []
+            async for _raw, stamp in link.frames():
+                stamps.append(stamp)
+                if len(stamps) >= 30:
+                    break
+            return stamps[-10:]
+        finally:
+            await link.close()
+
+    stamps = asyncio.run(run())
+    span = stamps[-1] - stamps[0]
+    # The sampling interval would make it nine seconds.
+    assert span < 2.0, span
+    assert span > 0.5, span
+
+
+def test_a_quiet_meter_keeps_the_sampling_interval():
+    """A meter that reports rarely keeps the frames one interval apart.
+
+    The frames of a burst were produced while it measured, and a meter
+    that measures once a second produced them one second apart.
+    """
+    async def run():
+        link = SimulatorLink(interval=10.0)
+        await link.open()
+        try:
+            # Two frames, ten seconds apart: the meter reports every 10 s.
+            link.push_frames([make_measurement_frame(21.25)])
+            await asyncio.sleep(10.1)
+            link.push_frames([make_measurement_frame(21.25)])
+            stamps = []
+            async for _raw, stamp in link.frames():
+                stamps.append(stamp)
+                if len(stamps) >= 2:
+                    break
+            return stamps
+        finally:
+            await link.close()
+
+    stamps = asyncio.run(run())
+    span = stamps[-1] - stamps[0]
+    assert span > 5.0, span
+
+
+def test_the_serial_link_looks_the_node_up_when_it_opens_the_port(monkeypatch):
+    """The meter re-enumerates when the cable is plugged in again.
+
+    The node it had is gone then, and the new one may have another name
+    (ttyUSB0 becomes ttyUSB1).  A node that was resolved once is a dead
+    end after that, so the link has to look it up every time it opens the
+    port.
+    """
+    master, slave = pty.openpty()
+    import tty
+    tty.setraw(master)
+    tty.setraw(slave)
+    os.set_blocking(master, False)
+    port = os.ttyname(slave)
+
+    async def run():
+        link = SerialLink()
+        monkeypatch.setattr(serial_link, "resolve_port",
+                            lambda preferred=None, default=None: port)
+        await link.open()
+        try:
+            return link.path
+        finally:
+            await link.close()
+
+    try:
+        assert asyncio.run(run()) == port
+    finally:
+        os.close(master)
+        os.close(slave)
 
 
 def test_the_serial_port_is_opened_raw():

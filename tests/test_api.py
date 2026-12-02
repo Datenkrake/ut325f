@@ -77,6 +77,80 @@ def test_the_settings_are_written_and_read_back(client):
     assert body["device"]["settings"]["interval"] == 2
 
 
+def test_every_setting_is_written(client):
+    """All the fields go out - one that does not take must not stop the rest."""
+    body = client.post("/api/device/settings", json={
+        "hold": True, "bluetooth": False, "auto_power_off": False,
+        "interval": 3, "unit": "F"}).json()
+    assert body["ok"] is True, body
+    settings = client.get("/api/state").json()["device"]["settings"]
+    assert settings["hold"] is True
+    assert settings["bluetooth"] is False
+    assert settings["auto_power_off"] is False
+    assert settings["interval"] == 3
+    assert settings["unit"] == "F"
+
+
+def test_a_meter_that_does_not_answer_is_reported_not_a_crash(config):
+    """A silent meter must not turn the endpoint into a 500.
+
+    The writes go out anyway - that is the point of them - but the meter
+    does not answer, so the app says that the state of the meter is
+    unknown.
+    """
+    from ut325f.app.server import Runtime, create_app
+    from ut325f.link.simulator import SimulatorLink, SyntheticMeter
+
+    config.set("link", "command_timeout", 0.5)
+
+    class SilentMeter(SyntheticMeter):
+        """A meter that answers nothing."""
+
+        def handle(self, payload):
+            return []
+
+    class SilentRuntime(Runtime):
+        def make_link(self, transport, address=None):
+            return SimulatorLink(meter=SilentMeter(), on_frame=self._on_frame)
+
+    runtime = SilentRuntime(config)
+    app = create_app(config, runtime)
+    with TestClient(app) as test_client:
+        response = test_client.post("/api/device/settings", json={"interval": 4})
+        assert response.status_code == 200
+        body = response.json()
+        assert body["ok"] is False
+        assert "0x35" in body["detail"]
+        # The state of the meter is unknown now - a stale value would be a lie.
+        state = test_client.get("/api/state").json()
+        assert state["device"]["settings"] is None
+
+
+def test_a_link_that_is_gone_is_reported_not_a_crash(config):
+    """The link can be torn down while a write is running.
+
+    The endpoint has to answer with the reason instead of letting the
+    error escape - the browser would only see an unreadable body.
+    """
+    from ut325f.app.server import Runtime, create_app
+    from ut325f.link.simulator import SimulatorLink, SyntheticMeter
+
+    class SilentRuntime(Runtime):
+        def make_link(self, transport, address=None):
+            return SimulatorLink(meter=SyntheticMeter(), on_frame=self._on_frame)
+
+    runtime = SilentRuntime(config)
+    app = create_app(config, runtime)
+    with TestClient(app) as test_client:
+        # The port is gone under the write.
+        runtime.link._closed = True
+        response = test_client.post("/api/device/settings", json={"interval": 4})
+        assert response.status_code == 200
+        body = response.json()
+        assert body["ok"] is False
+        assert "not open" in body["detail"]
+
+
 def test_an_unknown_setting_is_refused(client):
     body = client.post("/api/device/settings", json={"measure_mode": 3}).json()
     assert body["ok"] is False

@@ -139,7 +139,10 @@ class SyntheticMeter:
             self.recording = bool(payload[1])
             return []
         if command == protocol.CMD_RESET_SETTINGS:
-            self.settings.update({"hold": 0, "bluetooth": 0, "auto_power_off": 0,
+            # The factory default: the Bluetooth is off and the auto power
+            # off is on - the meter switches itself off after ten minutes
+            # without a button press (see PROTOCOL.md).
+            self.settings.update({"hold": 0, "bluetooth": 0, "auto_power_off": 1,
                                   "interval": 1, "measure_mode": 2, "unit": 0,
                                   "difference_mode": 0, "mains_frequency": 0})
             return []

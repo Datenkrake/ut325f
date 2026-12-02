@@ -104,6 +104,15 @@ READ_ONLY_FIELDS = ("measure_mode", "difference_mode")
 #: The temperature units of the meter.
 UNITS = {0: "C", 1: "F", 2: "K"}
 
+#: The fields the UI can write.
+#:
+#: The flags are written as 0 or 1, the interval as a number of seconds and
+#: the unit as its code - the value of :data:`UNITS`.
+WRITABLE_FIELDS = ("hold", "bluetooth", "auto_power_off", "interval", "unit")
+
+#: The fields that are written as a flag.
+FLAG_FIELDS = ("hold", "bluetooth", "auto_power_off")
+
 #: The measure modes of the meter.
 MEASURE_MODES = {0: "max", 1: "min", 2: "normal", 3: "avg"}
 
@@ -125,6 +134,35 @@ def unit_code(name):
         if value.upper() == str(name).upper():
             return code
     raise ValueError("unknown temperature unit %r" % (name,))
+
+
+def encode_value(field, value):
+    """The value of a field as it is written to the meter.
+
+    The flags become 0 or 1, the interval a number of seconds and the unit
+    its code.  The value that is read back has the same shape, so the two
+    can be compared.
+    """
+    if field not in WRITABLE_FIELDS:
+        raise ValueError("the setting %r cannot be written" % (field,))
+    if field == "unit":
+        return unit_code(value)
+    if field in FLAG_FIELDS:
+        return 1 if value else 0
+    return int(value)
+
+
+def value_of(field, value):
+    """The value of a field as the UI shows it.
+
+    The unit is shown as its name and the flags as booleans; everything
+    else is the number the meter keeps.
+    """
+    if field == "unit":
+        return unit_name(value)
+    if field in FLAG_FIELDS:
+        return bool(value)
+    return value
 
 
 def to_celsius(value, unit):

@@ -8,6 +8,7 @@ Usage:
     python3 tools/check_ui.py [--port 8766] [--shot /tmp/ui.png]
 """
 import argparse
+import json
 import sys
 
 from playwright.sync_api import sync_playwright
@@ -22,6 +23,7 @@ def main(argv=None):
 
     base = "http://127.0.0.1:%d" % args.port
     problems = []
+    requests = []
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
@@ -30,6 +32,8 @@ def main(argv=None):
             problems.append("console %s: %s" % (msg.type, msg.text))
             if msg.type == "error" else None))
         page.on("pageerror", lambda exc: problems.append("pageerror: %s" % exc))
+        page.on("request", lambda request: requests.append(
+            (request.url, request.post_data)))
 
         page.goto(base, wait_until="networkidle")
         page.wait_for_timeout(int(args.wait * 1000))
@@ -70,6 +74,58 @@ def main(argv=None):
         print("settings: interval=%s unit=%s" % (interval, unit))
         if interval != "1":
             problems.append("the interval is not shown")
+
+        # The form must not be overwritten while it is edited - the state
+        # arrives every few seconds and would wipe the edit.
+        page.fill("#set-interval", "7")
+        page.wait_for_timeout(7000)
+        print("settings after 7 s: interval=%s" % page.input_value("#set-interval"))
+        if page.input_value("#set-interval") != "7":
+            problems.append("the settings form was overwritten while it was edited")
+
+        # The revert puts the state of the meter back into the form.
+        page.click("#btn-revert-settings")
+        page.wait_for_timeout(300)
+        print("settings after the revert: interval=%s"
+              % page.input_value("#set-interval"))
+        if page.input_value("#set-interval") != "1":
+            problems.append("the revert did not put the state of the meter back")
+
+        # Only the fields the user changed are written.
+        page.fill("#set-interval", "4")
+        page.wait_for_timeout(200)
+        requests.clear()
+        page.click("#btn-apply-settings")
+        page.wait_for_timeout(2000)
+        posts = [item for item in requests if item[0].endswith("/api/device/settings")]
+        print("the settings write:", posts)
+        if not posts:
+            problems.append("the settings were not written")
+        else:
+            # Only the field the user changed is written - the rest of the
+            # form may be a guess when the meter does not answer.
+            body = json.loads(posts[0][1] or "{}")
+            print("the body of the write:", body)
+            if list(body) != ["interval"]:
+                problems.append("the write carried more than the changed field")
+        interval = page.input_value("#set-interval")
+        print("the interval of the meter: %s" % interval)
+        if interval != "4":
+            problems.append("the interval was not applied")
+
+        # The reset button has to send its request.
+        requests.clear()
+        page.click("#btn-known-state")
+        page.wait_for_timeout(500)
+        page.click("#btn-known-state-confirm")
+        page.wait_for_timeout(3000)
+        posts = [item for item in requests if item[0].endswith("/api/device/known-state")]
+        print("the reset:", posts)
+        if not posts:
+            problems.append("the reset button did not send its request")
+        if page.is_visible("#dlg-diff"):
+            page.click("#dlg-diff menu button")
+            page.wait_for_timeout(200)
 
         # Every tab must open without an error.
         for tab in ("settings", "recording", "records", "mqtt", "logs"):

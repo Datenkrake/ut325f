@@ -111,8 +111,10 @@
       </table>
       <div class="actions">
         <button id="btn-apply-settings" class="btn">Apply the settings</button>
+        <button id="btn-revert-settings" class="btn">Revert</button>
         <button id="btn-set-clock" class="btn">Set the clock</button>
       </div>
+      <p class="hint hidden" id="settings-hint"></p>
       <h3>Read only</h3>
       <table class="settings">
         <tr><th>Measure mode</th><td id="ro-measure">-</td></tr>
@@ -201,30 +203,30 @@
 </main>
 
 <dialog id="dlg-erase">
-  <form method="dialog">
-    <h3>Erase the stored records</h3>
-    <p id="erase-count"></p>
-    <p>This cannot be undone.  Type <code>ERASE</code> to confirm.</p>
-    <input id="erase-confirm" autocomplete="off" placeholder="ERASE">
-    <menu>
-      <button value="cancel" class="btn">Cancel</button>
-      <button id="btn-erase-confirm" value="confirm" class="btn danger">Erase</button>
-    </menu>
-  </form>
+  <h3>Erase the stored records</h3>
+  <p id="erase-count"></p>
+  <p>This cannot be undone.  Type <code>ERASE</code> to confirm.</p>
+  <input id="erase-confirm" autocomplete="off" placeholder="ERASE">
+  <menu>
+    <button type="button" id="dlg-erase-cancel" class="btn">Cancel</button>
+    <button type="button" id="btn-erase-confirm" class="btn danger">Erase</button>
+  </menu>
 </dialog>
 
 <dialog id="dlg-known-state">
-  <form method="dialog">
-    <h3>Reset to the known state</h3>
-    <table class="settings" id="known-state-table"></table>
-    <p>The factory reset changes the settings that cannot be written on their
-      own: HOLD, the measure mode, the difference mode, the unit and the
-      mains frequency.  The stored records are kept.</p>
-    <menu>
-      <button value="cancel" class="btn">Cancel</button>
-      <button id="btn-known-state-confirm" value="confirm" class="btn danger">Reset</button>
-    </menu>
-  </form>
+  <h3>Reset to the known state</h3>
+  <table class="settings" id="known-state-table"></table>
+  <p>The factory reset changes the settings that cannot be written on their
+    own: HOLD, the measure mode, the difference mode, the unit and the
+    mains frequency.  The stored records are kept.</p>
+  <p class="warning">On this meter the reset breaks the record memory: it stores
+    no records any more and ignores the download command - the download
+    stops working until the meter is repaired.  Use it only when the meter
+    shows something else than its readings.</p>
+  <menu>
+    <button type="button" id="dlg-known-state-cancel" class="btn">Cancel</button>
+    <button type="button" id="btn-known-state-confirm" class="btn danger">Reset</button>
+  </menu>
 </dialog>
 
 <dialog id="dlg-diff">

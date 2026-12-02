@@ -103,6 +103,87 @@ Two consequences for the app:
 The commands are not affected: the meter answers them whatever the
 measurement does.
 
+### The fast reporting state (2026-12-02)
+
+The meter can report **2.8 frames a second** - that is the rate in the
+screenshot of the README.  Measured on the wire (2026-12-02, 08:55, the app
+stopped, 15 s of raw bytes):
+
+```
+149 B/s, 40 sync markers, 37 frames of 52 bytes -> 2.7 Hz
+```
+
+The frames arrive one by one, 0.36 s apart.  That is the **timing
+measurement mode** of the manual: *"Short press [MAX] to enable the timing
+measurement mode.  'MAX' will appear on the screen, indicating that it is in
+the continuous timing state."*  In that mode the meter measures
+continuously and reports every change.
+
+**There is no command for it.**  It is a state of the meter, not a setting:
+the mode has to be entered with the button on the meter, and the app cannot
+switch it.  The rate that the meter shows in the normal mode is the
+sampling interval (one frame per second), so the fast state is the only way
+to a dense graph.
+
+The mode has one visible side effect that the app can use: *"The Bluetooth
+cannot be turned on when it is in the timing mode."*  A meter whose
+Bluetooth can be switched on is therefore not in the timing mode.
+
+**The fast state and the commands do not go together.**  Measured on
+2026-12-02, 09:27 to 09:42, with the meter in the timing mode:
+
+* the meter pushes the frames - 8.9 Hz and 16.3 Hz while the measurement
+  changed, 0 Hz when it was steady, and the rate follows the *changes*, not
+  a clock,
+* the answers to the commands do not arrive at all - not the record count
+  (`0x33`), not the device info (`0x30`), not the settings (`0x35`): the
+  byte level shows **not a single byte** coming back, so it is not the link
+  that eats the answer.
+
+So while the meter measures continuously it does not answer, and the app
+cannot read the settings, cannot count the records and cannot download.
+A long press on MAX leaves the timing mode, and the meter answers again.
+
+### Asleep and stalled are two different things (2026-12-02)
+
+A meter that does not talk is either **asleep** or **stalled**, and the two
+are told apart by what the meter itself does - not by what comes over the
+wire:
+
+| | asleep | stalled |
+|---|---|---|
+| the display | shows the reading | dark |
+| the buttons | work | do nothing, not even the backlight |
+| the cause | the measurement does not change | the meter switched itself off (auto power off) |
+| a command | is **queued** and answered when the meter wakes | is **lost** in the CH340 |
+| the cure | touch the probe | switch the meter on and replug the cable |
+
+Measured on 2026-12-02, 09:49: the frames came back **0.4 s after the probe
+was touched**, and six seconds later the app read the settings ("the meter
+is in the target state") - the command it had sent while the meter slept
+was answered when it woke up.
+
+So a command that is sent to a sleeping meter is not lost.  Only a command
+that is sent during a stall is.
+
+### The interval of 00:00:00 stops the meter (2026-12-02)
+
+The manual says: *"When the interval is 00:00:00, the auto recording
+function will be disabled and turn into manual recording."*  On this meter
+the consequence is worse: the app wrote the interval 0 at 20:55:19
+(2026-12-01), the meter took it, and **it stopped reporting right away** -
+no frames, no answers, not even to the device info.  The app refuses an
+interval below one second now.
+
+### The node has to be looked up again (2026-12-02)
+
+The meter re-enumerates when the cable is plugged in again, and the node
+then has another name (`/dev/ttyUSB0` becomes `/dev/ttyUSB1`).  A node that
+was looked up once is a dead end after that: the app keeps writing to a
+device that is not there (`[Errno 5] Input/output error`) until the user
+switches the transport.  The link therefore looks the node up **every time
+it opens the port**, not only when it is built.
+
 ### The meter sleeps (2026-12-01)
 
 The meter does not talk while nothing happens.  It sends its measurement
@@ -246,6 +327,19 @@ link goes quiet: the port is not broken, the CH340 has stopped, and
 reopening it only puts the USB link under more strain.  The app tells the
 user to unplug the cable instead - and to switch the meter on, if it is
 off.
+
+### The download fails while the link is silent (2026-12-02)
+
+Every download failure of 2026-12-02 (08:35 to 08:50) has the same cause:
+the meter did not answer **at all** - not the record count (`0x33`), not
+the device info (`0x30`), not the settings (`0x35`).  The download code was
+not the problem: it brings the records of a meter that answers (39 of 39
+records with a good checksum on 2026-12-01, 13:11).
+
+A silent meter is therefore the thing to fix first - and the way to see
+whether it is silent is the byte level, not the app: a frame that does not
+survive the checksum is invisible to the app, so "no frame" and "the meter
+said nothing" look the same there.
 
 ## Frame format (56 bytes, once per second, unsolicited)
 
@@ -715,7 +809,14 @@ turned back on:
 
     0x43 00 04 00 00 01 00 00 00 00 00 00 00 00 00 00   bluetooth on
     0x43 00 20 00 00 00 00 00 00 00 00 00 01 00 00 00 00   interval 1 s
+    0x43 00 08 00 00 00 00 00 00 00 00 00 00 00 00 00 00   auto power off off
     0x45 01                                                  start recording
+
+The **auto power off has to be turned off as well**: the factory default has
+it on (byte 4 of the settings answer is `01`), and with it on the meter
+switches itself off after ten minutes without a button press - and with the
+meter off the CH340 stops passing data, so the link dies for good.  The
+reset is not the only way to turn it off, but it is the way it comes back.
 
 `unit325f_recover.py` does exactly that.
 

@@ -10,7 +10,10 @@ does on its own.
 Several settings (HOLD, the difference mode, the measure mode, the unit and
 the mains frequency) have no confirmed setting id, so the factory reset is
 the only way to reach their known values.  The reset turns the meter's
-Bluetooth off, so it has to be turned back on afterwards.
+Bluetooth off, so it has to be turned back on afterwards - and it turns the
+auto power off on again, which has to be turned off afterwards as well: with
+it on the meter switches itself off after ten minutes, and with the meter
+off the USB link stops passing data.
 
 The sequence (USB only - the write commands over BLE are unverified):
 
@@ -20,6 +23,7 @@ The sequence (USB only - the write commands over BLE are unverified):
     0x3b                      reset the settings (this erases the stored records)
     0x35                      read the settings again
     0x43 00 20 .. 01 ..       the sampling interval = 1 s
+    0x43 00 08 .. 00 ..       the meter's auto power off off
     0x43 00 04 .. 01 ..       the meter's Bluetooth on
     0x45 01                   start the recording
     0x35                      read the settings (the final snapshot)
@@ -67,8 +71,10 @@ async def reset_to_known_state(device, interval=1, bluetooth=True, record=True,
     is the whole point of it.  So the **writes come first** and the reads
     are only there to show what changed: a read that times out is reported
     but does not stop the sequence.  The writes (the reset, the interval,
-    the Bluetooth and the recording) need no answer from the meter, so they
-    go out even when the meter is silent.
+    the auto power off, the Bluetooth and the recording) need no answer from
+    the meter, so they go out even when the meter is silent - and they are
+    not read back one by one, because a read in between would cost a burst
+    of the stream that may not come at all.
 
     ``timeout`` is how long a read waits.  It is short on purpose: the reset
     is meant for a meter that does not answer, so waiting five seconds for
@@ -111,10 +117,15 @@ async def reset_to_known_state(device, interval=1, bluetooth=True, record=True,
     result.after = await read("read the settings again",
                               lambda: short(device.read_settings))
     await write("the interval = %d s" % interval,
-                lambda: device.set_interval(interval, timeout=timeout))
+                lambda: device.send_setting("interval", interval))
+    # The factory reset turns the auto power off on again: with it on the
+    # meter switches itself off after ten minutes, and with the meter off
+    # the USB link stops passing data.
+    await write("the auto power off off",
+                lambda: device.send_setting("auto_power_off", 0))
     if bluetooth:
         await write("the meter's Bluetooth on",
-                    lambda: device.set_bluetooth(True, timeout=timeout))
+                    lambda: device.send_setting("bluetooth", 1))
     if record:
         await write("start the recording", device.start_recording)
 
@@ -146,6 +157,8 @@ def _check(result, interval, bluetooth):
                         % (final.interval, interval))
     if bluetooth and not final.bluetooth:
         problems.append("the meter's Bluetooth is still off")
+    if final.auto_power_off:
+        problems.append("the auto power off is still on")
     if final.hold:
         problems.append("HOLD is still on")
     if final.difference_mode:
