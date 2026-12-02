@@ -23,11 +23,10 @@ async def open_meter(port=DEFAULT_PORT, timeout=5.0, verbose=False, on_sample=No
     ``verbose`` prints every frame that is sent and received.  A port that
     cannot be opened ends the program with a message.
     """
-    on_frame = None
-    if verbose:
-        def on_frame(raw):
-            print("<- %s%s" % (raw[:32].hex(" "), " ..." if len(raw) > 32 else ""))
-    link = SerialLink(port, on_frame=on_frame)
+    def trace(raw):
+        print("<- %s%s" % (raw[:32].hex(" "), " ..." if len(raw) > 32 else ""))
+
+    link = SerialLink(port, on_frame=trace if verbose else None)
     if verbose:
         write = link.write
 

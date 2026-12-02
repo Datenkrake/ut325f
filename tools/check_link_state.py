@@ -13,7 +13,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ut325f.app.config import load as load_config
-from ut325f.app.server import Runtime
+from ut325f.app.runtime import Runtime
 from ut325f.link.base import LinkState
 
 

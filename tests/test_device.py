@@ -6,7 +6,7 @@ import pytest
 
 from ut325f import protocol as proto
 from ut325f import settings as settings_module
-from ut325f.device import Device, DeviceError, DeviceTimeout
+from ut325f.device import Device, DeviceTimeout
 from ut325f.link.simulator import SimulatorLink, SyntheticMeter
 
 

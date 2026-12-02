@@ -8,12 +8,10 @@ the app says that its settings are unknown.
 
 import asyncio
 
-import pytest
 
 from ut325f import protocol as proto
-from ut325f import settings as settings_module
 from ut325f.app.config import load as load_config
-from ut325f.app.server import Runtime
+from ut325f.app.runtime import Runtime
 from ut325f.device import Device
 from ut325f.link.simulator import SimulatorLink, SyntheticMeter
 from ut325f.target import apply_target_state
