@@ -80,8 +80,8 @@ def test_write_a_setting_and_read_it_back():
         meter = SyntheticMeter()
         device = await make_device(meter)
         try:
-            await device.read_settings()
-            updated = await device.set_interval(3)
+            updated, problems = await device.write_settings({"interval": 3})
+            assert problems == []
             return updated, meter.settings
         finally:
             await device.stop()
@@ -92,11 +92,7 @@ def test_write_a_setting_and_read_it_back():
 
 
 def test_several_settings_are_written_with_one_read_back():
-    """The writes go out together and the settings are read back once.
-
-    The meter answers a command with the next burst of the stream, so a
-    read after every write would cost a burst per write.
-    """
+    """Every write goes out and the settings are read back once."""
     class CountingMeter(SyntheticMeter):
         """A meter that counts the settings reads."""
 
@@ -177,8 +173,7 @@ def test_write_the_unit():
         meter = SyntheticMeter()
         device = await make_device(meter)
         try:
-            await device.read_settings()
-            updated = await device.set_unit("F")
+            updated, _problems = await device.write_settings({"unit": "F"})
             return updated, meter.settings
         finally:
             await device.stop()
@@ -188,23 +183,18 @@ def test_write_the_unit():
     assert meter_settings["unit"] == 1
 
 
-def test_a_write_that_does_not_take_effect_is_an_error():
-    """A read back that does not match must be reported, not ignored."""
-
-    class Stubborn(SyntheticMeter):
-        def apply_setting(self, field, value):
-            pass  # the meter ignores the write
-
+def test_a_value_the_meter_must_not_get_is_refused_before_anything_is_sent():
     async def go():
-        device = await make_device(Stubborn())
+        meter = SyntheticMeter()
+        device = await make_device(meter)
         try:
-            await device.read_settings()
-            with pytest.raises(DeviceError):
-                await device.set_interval(9)
+            with pytest.raises(ValueError):
+                await device.write_settings({"unit": "F", "interval": 0})
+            return meter.settings
         finally:
             await device.stop()
 
-    run(go())
+    assert run(go())["unit"] == 0
 
 
 def test_the_recording_can_be_started_and_stopped():
@@ -267,20 +257,22 @@ def test_a_command_that_is_not_answered_times_out():
 
 def test_the_live_frames_become_samples():
     async def go():
-        device = await make_device()
         samples = []
+        three = asyncio.Event()
 
-        async def collect():
-            async for sample in device.samples():
-                samples.append(sample)
-                if len(samples) >= 3:
-                    break
+        def on_sample(sample):
+            samples.append(sample)
+            if len(samples) >= 3:
+                three.set()
 
+        device = Device(SimulatorLink(meter=SyntheticMeter(), interval=0.02),
+                        timeout=2.0, on_sample=on_sample)
+        await device.start()
         try:
-            await asyncio.wait_for(collect(), timeout=5)
+            await asyncio.wait_for(three.wait(), timeout=5)
         finally:
             await device.stop()
-        return samples
+        return samples[:3]
 
     samples = run(go())
     assert len(samples) == 3

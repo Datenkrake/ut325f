@@ -47,14 +47,14 @@ log.  The API is documented at `/api/docs`.
 
 When the link comes up, the app puts the meter into the state the readings
 make sense in: the sampling interval of one second, degrees Celsius, HOLD
-off and the device recording running.  Only the settings with a confirmed id
-are written - the app never resets the meter by itself; the factory reset
-stays a button.
+off, the auto power off off and the device recording running.  Only the
+settings with a confirmed id are written - the app never resets the meter
+by itself; the factory reset stays a button.
 
-The meter does not always answer.  When it does not, the app keeps the
-readings coming in, marks the settings as *unknown* (instead of showing a
-stale value) and retries in the background until the meter talks again.  The
-UI shows a `degraded` flag next to the link state.
+When the meter does not answer (it is switched off, for example), the
+readings that do come in are kept, the settings are shown as *unknown*
+instead of a stale value, and the target state is applied again when the
+link comes back.
 
 ## The command line tools
 

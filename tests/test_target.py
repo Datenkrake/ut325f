@@ -1,9 +1,9 @@
 """The target state: the meter is put into the state the app needs.
 
 The target state is what the app *writes*: the interval of one second, the
-unit degrees Celsius, HOLD off and the device recording running.  It has to
-work on a meter that does not answer - the writes go out anyway and the app
-says that the state of the meter is unknown.
+unit degrees Celsius, HOLD off, the auto power off off and the device
+recording running.  A meter that does not answer gets the writes anyway and
+the app says that its settings are unknown.
 """
 
 import asyncio
@@ -30,9 +30,9 @@ def run(coro):
     return asyncio.run(coro)
 
 
-async def make_device(meter):
+async def make_device(meter, timeout=2.0):
     link = SimulatorLink(meter=meter, interval=0.02)
-    device = Device(link, timeout=2.0)
+    device = Device(link, timeout=timeout)
     await device.start()
     return device
 
@@ -77,8 +77,7 @@ def test_the_target_state_lands_in_the_meter():
 
 
 def test_the_recording_is_started_last():
-    """A meter that ignores the commands while it records would swallow
-    every step before it - so the recording comes after the writes."""
+    """The recording comes after the writes and their read back."""
 
     async def go():
         meter = SyntheticMeter()
@@ -92,22 +91,14 @@ def test_the_recording_is_started_last():
 
     sent = run(go())
     commands = [payload[0] for payload in sent]
-    assert proto.CMD_RECORDING in commands
-    # No write comes after the recording - only the read that verifies it.
-    assert commands.index(proto.CMD_RECORDING) > max(
-        index for index, command in enumerate(commands)
-        if command == proto.CMD_SET_SETTING)
-    assert commands[-1] == proto.CMD_READ_SETTING
+    assert commands[-1] == proto.CMD_RECORDING
+    assert commands[-2] == proto.CMD_READ_SETTING
     # The clock comes first.
     assert commands[0] == proto.CMD_SET_RTC
 
 
 def test_the_app_knows_that_the_recording_runs():
-    """The target state starts the recording - the UI has to show it.
-
-    The flag of the device is what the UI reads, so it has to be set when
-    the recording is started as part of the batch.
-    """
+    """The target state starts the recording - the UI has to show it."""
     async def go():
         meter = SyntheticMeter()
         device = await make_device(meter)
@@ -120,15 +111,13 @@ def test_the_app_knows_that_the_recording_runs():
     assert run(go()) is True
 
 
-def test_the_blind_path_sends_the_writes_without_a_read_back():
-    """A meter that does not answer still gets the writes."""
-
+def test_a_meter_that_does_not_answer_still_gets_the_writes():
     async def go():
         meter = SilentMeter()
         sent = recorder(meter)
-        device = await make_device(meter)
+        device = await make_device(meter, timeout=0.2)
         try:
-            return await apply_target_state(device, verify=False), sent
+            return await apply_target_state(device), sent
         finally:
             await device.stop()
 
@@ -137,19 +126,17 @@ def test_the_blind_path_sends_the_writes_without_a_read_back():
     assert proto.CMD_SET_SETTING in commands
     assert proto.CMD_RECORDING in commands
     assert proto.CMD_SET_RTC in commands
-    # The steps went out, but nothing was verified.
-    assert report.degraded is True
+    assert report.answered is False
     assert report.ok is False
-    assert all(step.ok for step in report.steps)
     assert not any(step.verified for step in report.steps)
 
 
 def test_the_report_lists_the_steps_and_the_errors():
     async def go():
         meter = SilentMeter()
-        device = await make_device(meter)
+        device = await make_device(meter, timeout=0.2)
         try:
-            return await apply_target_state(device, timeout=0.2)
+            return await apply_target_state(device)
         finally:
             await device.stop()
 
@@ -158,7 +145,7 @@ def test_the_report_lists_the_steps_and_the_errors():
     assert "read the settings" in names
     assert "start the recording" in names
     assert report.errors
-    assert report.degraded is True
+    assert report.answered is False
     assert report.ok is False
 
 
@@ -174,14 +161,14 @@ def test_a_meter_that_answers_the_reads_but_not_the_writes_is_reported():
         meter.settings["hold"] = 1
         meter.settings["unit"] = 1
         meter.settings["interval"] = 5
-        device = await make_device(meter)
+        device = await make_device(meter, timeout=0.2)
         try:
-            return await apply_target_state(device, timeout=0.2)
+            return await apply_target_state(device)
         finally:
             await device.stop()
 
     report = run(go())
-    assert report.degraded is False
+    assert report.answered is True
     assert report.ok is False
     assert any("hold" in error.lower() for error in report.errors)
     assert any("interval" in error.lower() for error in report.errors)
@@ -211,71 +198,62 @@ def make_config(tmp_path, **link):
     return config
 
 
-def test_a_meter_that_does_not_answer_degrades_the_app(tmp_path):
-    """The connect still works, the samples still come in."""
-    config = make_config(tmp_path, retry_seconds=0.1, command_timeout=0.2)
+def wait_for(predicate, tries=60):
+    """Poll ``predicate`` in the event loop for up to ``tries`` × 0.1 s."""
+    async def go():
+        for _ in range(tries):
+            if predicate():
+                return True
+            await asyncio.sleep(0.1)
+        return predicate()
+    return go()
+
+
+def test_a_meter_that_does_not_answer_leaves_its_settings_unknown(tmp_path):
+    """The connect still works and the samples still come in."""
+    config = make_config(tmp_path, command_timeout=0.2)
 
     async def go():
         runtime = SilentRuntime(config)
         try:
             await runtime.start()
-            # The state of the meter is read in the background, and the
-            # samples come in at the rate of the meter.
-            for _ in range(60):
-                await asyncio.sleep(0.1)
-                if (runtime.snapshot()["device"]["degraded"]
-                        and len(runtime.history) > 0):
-                    break
-            snapshot = runtime.snapshot()
-            samples = runtime.history.series()
-            return snapshot, samples
+            await wait_for(lambda: runtime.snapshot()["device"]["target"]
+                           and len(runtime.history) > 0)
+            return runtime.snapshot(), runtime.history.series()
         finally:
             await runtime.stop()
 
     snapshot, samples = run(go())
-    assert snapshot["device"]["degraded"] is True
-    assert snapshot["device"]["degraded_reason"]
-    # The settings are unknown - a stale value would be a lie.
+    assert snapshot["device"]["target"]["answered"] is False
+    # A stale value would be a lie.
     assert snapshot["device"]["settings"] is None
-    # The cyclic read keeps running.
     assert len(samples["ch1"]) > 0
 
 
-def test_the_retry_stops_when_the_meter_answers(tmp_path):
-    config = make_config(tmp_path, retry_seconds=0.1, command_timeout=0.2)
+def test_the_target_state_is_applied_again_when_the_link_comes_back(tmp_path):
+    from ut325f.link.base import LinkState
+
+    config = make_config(tmp_path, command_timeout=0.2)
     meter = SyntheticMeter()
     original = SyntheticMeter.handle.__get__(meter)
     state = {"answering": False}
-
-    def handle(payload):
-        if state["answering"]:
-            return original(payload)
-        return []
-
-    meter.handle = handle
+    meter.handle = lambda payload: original(payload) if state["answering"] else []
 
     async def go():
         runtime = SilentRuntime(config, meter=meter)
         try:
             await runtime.start()
-            # The state of the meter is read in the background.
-            for _ in range(50):
-                await asyncio.sleep(0.1)
-                if runtime.snapshot()["device"]["degraded"]:
-                    break
-            assert runtime.snapshot()["device"]["degraded"] is True
-            # The meter comes back.
+            assert await wait_for(lambda: runtime.snapshot()["device"]["target"])
+            assert runtime.snapshot()["device"]["target"]["ok"] is False
+            # The meter is switched on again: the link goes quiet and comes back.
             state["answering"] = True
-            for _ in range(50):
-                await asyncio.sleep(0.1)
-                if not runtime.snapshot()["device"]["degraded"]:
-                    break
-            snapshot = runtime.snapshot()
-            return snapshot, runtime
+            runtime.link.set_state(LinkState.STALE)
+            runtime.link.set_state(LinkState.CONNECTED)
+            await wait_for(lambda: runtime.snapshot()["device"]["target"]["ok"])
+            return runtime.snapshot()
         finally:
             await runtime.stop()
 
-    snapshot, _runtime = run(go())
-    assert snapshot["device"]["degraded"] is False
+    snapshot = run(go())
     assert snapshot["device"]["target"]["ok"] is True
     assert snapshot["device"]["settings"]["interval"] == 1

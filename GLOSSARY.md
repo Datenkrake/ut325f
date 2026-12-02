@@ -103,8 +103,9 @@ published and nobody knows yet that the meter is gone.
 The state the meter is put into when it misbehaves: HOLD off, the measure
 mode "normal", the difference mode "normal", the unit degrees Celsius, the
 mains frequency 50 Hz, the sampling interval one second, the meter's own
-Bluetooth on and the *Device Recording* running.  It is reached with the
-factory reset (`0x3b`), which keeps the *Stored records*.
+Bluetooth on, the *auto power off* off and the *Device Recording* running.
+It is reached with the factory reset (`0x3b`) - which erased the *Stored
+records* when it was sent on 2026-12-01, so it is only ever a button.
 
 ## Target state
 
@@ -125,19 +126,6 @@ The meter's own switch-off timer.  With it on, the meter switches itself
 off after a while - and with the meter off, the USB link stops passing
 data.  The app switches it off, so the meter stays alive while it is being
 measured.
-
-## Degraded
-
-The meter does not answer.  The *cyclic read* keeps running - the
-measurement frames do not depend on the commands - but the *settings* of the
-meter are unknown, and the app says so instead of showing a stale value.
-The app retries in the background until the meter answers.
-
-## Blind path
-
-Writing the *target state* without waiting for an answer.  The writes go
-out, the app does not know whether the meter took them, and the report says
-"sent, not verified".  It is what a quiet meter gets.
 
 ## Thermometer
 

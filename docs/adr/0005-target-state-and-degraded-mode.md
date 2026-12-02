@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted
+Accepted; the degraded mode, the blind path and the batching are superseded
+by [ADR 7](0007-the-meter-answers.md).  The target state itself stands.
 
 ## Context
 

@@ -22,18 +22,12 @@ baud = 115200
 ble_address = ""
 # Put the meter into the target state when the link comes up: the interval
 # of one second, degrees Celsius, HOLD off and the device recording running.
-# The meter does not have to answer for it - the writes are sent anyway.
 enforce_state = true
 # Set the clock of the meter when the link comes up.
 sync_clock = true
-# How often the app tries the target state again while the meter does not
-# answer.  The readings keep coming in the meantime.
-retry_seconds = 30
-# How long a command waits for the meter.  The meter answers a command when
-# the next burst of the measurement stream arrives, and that can take a
-# while - so the wait is generous.  The state of the meter is read in the
-# background, so nothing waits for it.
-command_timeout = 30.0
+# How long a command waits for the meter.  It answers within a frame period
+# (0.4 s, measured on 2026-12-02).
+command_timeout = 5.0
 
 [history]
 # How long the samples are kept in the ring buffer.

@@ -315,10 +315,7 @@ function applyLink(link) {
     + '#tabs [data-page="records"] .btn')
     .forEach((btn) => { btn.disabled = ble; });
 
-  // A quiet link needs an explanation.  The meter only sends a frame when
-  // the measurement changes, so a steady reading is quiet for a while -
-  // that is normal.  A link that stays quiet and does not answer the
-  // commands is the broken one.
+  // A quiet link needs an explanation.
   const stale = link.state === 'stale' || link.state === 'error';
   const hint = $('stale-hint');
   if (stale) {
@@ -327,19 +324,11 @@ function applyLink(link) {
         + (link.error || 'unknown reason')
         + ' - unplug the meter and plug it in again, or switch the transport.';
     } else if (link.transport === 'usb') {
-      $('stale-text').textContent = 'The meter is not sending frames. Two '
-        + 'different states look the same from here. If the display and the '
-        + 'buttons still work, the meter is asleep: it reports only when the '
-        + 'measurement changes, and the answers to the commands travel with '
-        + 'those frames - touch the probe and the readings and the answers '
-        + 'come back. If the display is dark and the buttons do nothing (not '
-        + 'even the backlight), the meter has switched itself off (the auto '
-        + 'power off after ten minutes without a button press): switch it on '
-        + 'and unplug the USB cable, because the CH340 in the meter stops '
-        + 'passing data when the meter is off. It reports continuously (about '
-        + '2.8 frames a second) only in its timing measurement mode, the one '
-        + 'that shows "MAX" on the display - and then it does not answer the '
-        + 'commands either. The reset below is the other way out.';
+      $('stale-text').textContent = 'The meter has not sent a frame for a '
+        + 'minute. If its display is dark it has switched itself off: switch '
+        + 'it on, and the app puts it back into the target state as soon as '
+        + 'the frames return. The reset below is the way out of a meter that '
+        + 'shows something else than the readings.';
     } else {
       $('stale-text').textContent = 'The meter is not sending frames over '
         + 'Bluetooth. It may be out of range or asleep - the reset below is '
@@ -354,17 +343,6 @@ function applyLink(link) {
 function applyDevice(device) {
   if (!device) return;
   state.device = device;
-
-  // The meter does not answer: the readings still come in, but the state of
-  // the meter is unknown.
-  const degraded = $('link-degraded');
-  if (device.degraded) {
-    degraded.textContent = 'degraded: '
-      + (device.degraded_reason || 'the meter does not answer');
-    degraded.classList.remove('hidden');
-  } else {
-    degraded.classList.add('hidden');
-  }
 
   const settings = device.settings;
   SETTINGS_FIELDS.forEach((spec) => {
@@ -414,8 +392,8 @@ function updateSettingsHint(device) {
       .map((spec) => spec.field);
     parts.push('not applied yet: ' + names.join(', '));
   }
-  if (device && device.degraded) {
-    parts.push('the meter does not answer - its state is unknown, so only '
+  if (device && !device.settings) {
+    parts.push('the meter did not answer - its settings are unknown, so only '
       + 'the fields you change are written');
   }
   hint.textContent = parts.join(' - ');

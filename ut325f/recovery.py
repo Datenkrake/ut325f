@@ -12,8 +12,7 @@ the mains frequency) have no confirmed setting id, so the factory reset is
 the only way to reach their known values.  The reset turns the meter's
 Bluetooth off, so it has to be turned back on afterwards - and it turns the
 auto power off on again, which has to be turned off afterwards as well: with
-it on the meter switches itself off after ten minutes, and with the meter
-off the USB link stops passing data.
+it on the meter switches itself off after ten minutes.
 
 The sequence (USB only - the write commands over BLE are unverified):
 
@@ -25,14 +24,15 @@ The sequence (USB only - the write commands over BLE are unverified):
     0x43 00 20 .. 01 ..       the sampling interval = 1 s
     0x43 00 08 .. 00 ..       the meter's auto power off off
     0x43 00 04 .. 01 ..       the meter's Bluetooth on
-    0x45 01                   start the recording
     0x35                      read the settings (the final snapshot)
+    0x45 01                   start the recording
 """
 
 import asyncio
-import time
 
 from . import settings as settings_module
+from .device import DeviceError
+from .link.base import LinkError
 
 
 #: The settings of the known state, in the shape of ``Settings.to_dict()``:
@@ -82,70 +82,44 @@ async def reset_to_known_state(device, interval=1, bluetooth=True, record=True,
                                clock=None, timeout=2.0):
     """Reset the meter to the known state and return what happened.
 
-    The sequence has to work on a meter that does not answer any more - that
-    is the whole point of it.  So the **writes come first** and the reads
-    are only there to show what changed: a read that times out is reported
-    but does not stop the sequence.  The writes (the reset, the interval,
-    the auto power off, the Bluetooth and the recording) need no answer from
-    the meter, so they go out even when the meter is silent - and they are
-    not read back one by one, because a read in between would cost a burst
-    of the stream that may not come at all.
-
-    ``timeout`` is how long a read waits.  It is short on purpose: the reset
-    is meant for a meter that does not answer, so waiting five seconds for
-    every read would make the button feel broken.
+    The reads are only there to show what changed: one that is not answered
+    is reported, but the writes go out anyway - the reset is the button for
+    a meter that misbehaves.  ``timeout`` is how long a read waits.
     """
     result = KnownState()
 
-    async def write(name, action):
-        """A step that needs no answer from the meter."""
-        result.steps.append(name)
-        try:
-            await action()
-        except Exception as exc:
-            result.errors.append("%s: %s" % (name, exc))
-
-    async def read(name, action):
-        """A step that reads from the meter - it may fail."""
+    async def step(name, action):
         result.steps.append(name)
         try:
             return await action()
-        except Exception as exc:
+        except (DeviceError, LinkError) as exc:
             result.errors.append("%s: %s" % (name, exc))
             return None
 
-    def short(action):
-        """The action with the short timeout of the reset."""
-        return action(timeout=timeout)
+    result.info = await step("device info",
+                             lambda: device.device_info(timeout=timeout))
+    await step("set the clock", lambda: device.set_clock(clock))
+    result.before = await step("read the settings",
+                               lambda: device.read_settings(timeout=timeout))
 
-    # The reads first, but they may fail: they are only for the report.
-    result.info = await read("device info", lambda: short(device.device_info))
-    await write("set the clock",
-                lambda: device.set_clock(clock or time.localtime()))
-    result.before = await read("read the settings",
-                               lambda: short(device.read_settings))
-
-    # The reset itself - this is the step that brings the meter back.
-    await write("reset the settings", device.reset_settings)
+    await step("reset the settings", device.reset_settings)
+    # Not measured: the meter is given a moment to come back from the reset
+    # before it is asked again.
     await asyncio.sleep(1.0)
+    result.after = await step("read the settings again",
+                              lambda: device.read_settings(timeout=timeout))
 
-    result.after = await read("read the settings again",
-                              lambda: short(device.read_settings))
-    await write("the interval = %d s" % interval,
-                lambda: device.send_setting("interval", interval))
-    # The factory reset turns the auto power off on again: with it on the
-    # meter switches itself off after ten minutes, and with the meter off
-    # the USB link stops passing data.
-    await write("the auto power off off",
-                lambda: device.send_setting("auto_power_off", 0))
+    # The factory reset turns the Bluetooth off and the auto power off on.
+    values = {"interval": interval, "auto_power_off": False}
     if bluetooth:
-        await write("the meter's Bluetooth on",
-                    lambda: device.send_setting("bluetooth", 1))
+        values["bluetooth"] = True
+    written = await step("write the interval, the auto power off and the Bluetooth",
+                         lambda: device.write_settings(values, timeout=timeout))
+    if written is not None:
+        result.final, problems = written
+        result.errors.extend(problems)
     if record:
-        await write("start the recording", device.start_recording)
-
-    result.final = await read("read the settings one last time",
-                               lambda: short(device.read_settings))
+        await step("start the recording", device.start_recording)
 
     _check(result, interval, bluetooth)
     return result

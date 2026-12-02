@@ -79,11 +79,8 @@ class Runtime:
         self._loop = None
         #: The report of the last target state application.
         self._target_report = None
-        #: The meter does not answer - the settings are unknown.
-        self._degraded = False
-        self._degraded_reason = None
-        #: The task that reads the state of the meter in the background.
-        self._state_task = None
+        #: The task that reads the meter and applies the target state.
+        self._sync_task = None
         #: The number of corrupt frames the link has dropped so far.
         self._bad_frames = 0
 
@@ -122,7 +119,7 @@ class Runtime:
 
     async def stop(self):
         """Close everything, in the reverse order."""
-        await self._stop_state_loop()
+        await self._stop_sync()
         # The browsers are told that the stream is over: an open SSE
         # connection would keep the server from shutting down.
         self._close_subscribers()
@@ -216,15 +213,14 @@ class Runtime:
             self.device = device
             self.transport = transport
             self._log("info", "connected over %s" % transport, transport=transport)
-            # The state of the meter is read in the background: the meter
-            # answers a command when the next burst of the stream arrives,
-            # and the readings must not wait for that.
-            self._start_state_loop()
+            # The meter is read and put into the target state in the
+            # background, so the connect does not wait for its answers.
+            self._start_sync()
             await self.broadcast("link", self.link_state())
         return self.link_state()
 
     async def _teardown(self):
-        await self._stop_state_loop()
+        await self._stop_sync()
         if self.device is not None:
             try:
                 await self.device.stop()
@@ -253,7 +249,7 @@ class Runtime:
         old = self.transport
         if old == "usb" and transport == "ble":
             try:
-                await self.device.set_bluetooth(True)
+                await self.device.write_settings({"bluetooth": True})
             except Exception as exc:
                 self._log("warning", "could not turn the meter's Bluetooth on: %s" % exc)
         try:
@@ -271,16 +267,13 @@ class Runtime:
 
     def _command_timeout(self):
         """How long a command waits for the meter."""
-        return float(self.config.get("link", "command_timeout", 30.0))
+        return float(self.config.get("link", "command_timeout", 5.0))
 
     async def _refresh_device(self):
         """Read the device info, the settings and the record count.
 
         None of it is fatal: a meter that does not answer still pushes its
-        measurement frames, and the readings are the point of the app.  The
-        three commands are sent together, because the meter answers a
-        command when the next burst of the stream arrives - one burst is
-        enough for all of them.
+        measurement frames, and the readings are the point of the app.
         """
         if self.device is None:
             return
@@ -296,10 +289,6 @@ class Runtime:
             self._log("warning", "the meter did not answer the device info")
         if settings is not None:
             self._state["settings"] = settings.to_dict()
-            if self.link is not None:
-                # The interval drives the stale timeout and the times of the
-                # frames of a burst.
-                self.link.interval = float(settings.interval or 1)
         else:
             self._log("warning", "the meter did not answer the settings")
             self._state["settings"] = None
@@ -309,16 +298,15 @@ class Runtime:
             self._log("warning", "the meter did not answer the record count")
         await self.broadcast("device", self.device_state())
 
-    async def _enforce_state(self, blind=False):
+    async def _enforce_state(self):
         """Put the meter into the writable target state.
 
-        A failure is not fatal: the meter may answer nothing at all and the
-        samples still arrive.  The app then knows that the state of the
-        meter is unknown, says so and tries again in the background.
+        A meter that does not answer is not fatal: the samples still arrive,
+        the settings are shown as unknown and the next sync tries again.
         """
         if self.device is None:
             return None
-        if not blind and not self.config.get("link", "enforce_state", True):
+        if not self.config.get("link", "enforce_state", True):
             return None
         if self.transport == "ble":
             # The control path over Bluetooth is read only (see the ADR).
@@ -330,26 +318,17 @@ class Runtime:
             hold=TARGET_HOLD,
             record=TARGET_RECORD,
             auto_power_off=TARGET_AUTO_POWER_OFF,
-            timeout=self._command_timeout(),
-            verify=not blind,
             sync_clock=self.config.get("link", "sync_clock", True),
         )
         self._target_report = report
-        if report.degraded:
-            self._degraded = True
-            self._degraded_reason = "the meter does not answer"
-            # A stale value would be a lie - the settings are unknown now.
-            self._state["settings"] = None
-        else:
-            self._degraded = False
-            self._degraded_reason = None
-            if report.after is not None:
-                self._state["settings"] = report.after.to_dict()
+        # A stale value would be a lie: without an answer the settings are
+        # unknown.
+        self._state["settings"] = (report.after.to_dict()
+                                   if report.after is not None else None)
         if report.ok:
             self._log("info", "the meter is in the target state")
-        elif report.degraded:
-            self._log("warning", "the meter does not answer: the target state "
-                                  "was not applied (%s)"
+        elif not report.answered:
+            self._log("warning", "the meter did not answer: %s"
                       % "; ".join(report.errors))
         else:
             self._log("warning", "the meter is not in the target state: %s"
@@ -361,21 +340,16 @@ class Runtime:
         """The meter is in the target state."""
         return self._target_report is not None and self._target_report.ok
 
-    def _start_state_loop(self):
-        """Read the state of the meter in the background.
-
-        The meter answers a command when the next burst of the measurement
-        stream arrives, and that can take seconds.  The readings must not
-        wait for that, so the state is read and enforced in the background.
-        """
-        if self._state_task is not None and not self._state_task.done():
+    def _start_sync(self):
+        """Read the meter and apply the target state, in the background."""
+        if self._sync_task is not None and not self._sync_task.done():
             return
-        self._state_task = asyncio.create_task(self._state_loop(),
-                                               name="ut325f-state")
+        self._sync_task = asyncio.create_task(self._sync_meter(),
+                                              name="ut325f-sync")
 
-    async def _stop_state_loop(self):
-        """Stop the background task that reads the state of the meter."""
-        task, self._state_task = self._state_task, None
+    async def _stop_sync(self):
+        """Stop the background sync, if it runs."""
+        task, self._sync_task = self._sync_task, None
         if task is None:
             return
         task.cancel()
@@ -384,54 +358,30 @@ class Runtime:
         except asyncio.CancelledError:
             pass
         except Exception:  # pragma: no cover - defensive
-            LOG.exception("the state task failed")
+            LOG.exception("the sync of the meter failed")
 
-    async def _state_loop(self):
+    async def _sync_meter(self):
         """Read the state of the meter and put it into the target state.
 
-        The app keeps the cyclic read running while the meter is quiet -
-        the samples still arrive - and tries again every
-        ``link.retry_seconds``, with a backoff, until the meter is in the
-        target state.  One line per attempt, not one per second.
-        """
-        delay = self._retry_seconds()
-        while self.device is not None:
-            try:
-                await self._refresh_device()
-                await self._enforce_state()
-            except Exception:
-                LOG.exception("the state of the meter could not be read")
-            if self._target_ok():
-                return
-            await asyncio.sleep(delay)
-            # The backoff stays short: the link of this meter comes back
-            # within a minute or two, and the readings are waiting for it.
-            delay = min(delay * 2, 120.0)
-
-    def _retry_seconds(self):
-        """How long the app waits before it tries the meter again."""
-        return max(0.1, float(self.config.get("link", "retry_seconds", 30)))
-
-    async def _blind_target(self):
-        """Send the target state without waiting for an answer.
-
-        This is what a quiet meter gets: the writes go out, the app does not
-        wait for the answer and the frames are expected to come back.  The
-        state is read again in the background.
+        One pass.  When the meter did not answer, the next pass comes when
+        the link is connected again (see :meth:`_on_state`).
         """
         try:
-            await self._enforce_state(blind=True)
+            await self._refresh_device()
+            await self._enforce_state()
         except Exception:
-            LOG.exception("the blind target state failed")
-        self._start_state_loop()
+            LOG.exception("the state of the meter could not be read")
+
+    async def _resync(self):
+        """The link is back: sync the meter if it is not in the target state."""
+        if self.device is not None and not self._target_ok():
+            self._start_sync()
 
     def device_state(self):
         """The cached state of the device."""
         state = dict(self._state)
         if self.device is not None:
             state["recording"] = self.device.recording
-        state["degraded"] = self._degraded
-        state["degraded_reason"] = self._degraded_reason
         state["target"] = (self._target_report.to_dict()
                            if self._target_report is not None else None)
         return state
@@ -492,13 +442,11 @@ class Runtime:
         """
         LOG.info("the link is %s%s", state.value, " (%s)" % error if error else "")
         self._schedule_broadcast("link", self.link_state())
-        if state is LinkState.STALE:
-            # The meter is quiet: it only sends a frame when the measurement
-            # changes.  If the state of the meter is not known, the target
-            # state is written without waiting for an answer - and the
-            # state is read again in the background.
-            if not self._target_ok():
-                self._schedule(self._blind_target)
+        if state is LinkState.CONNECTED:
+            # The meter talks again - a meter that was switched off and on
+            # has lost what the app wrote, and one that did not answer may
+            # answer now.
+            self._schedule(self._resync)
 
     async def _dispatch(self):
         """The one place where a sample is handed to everyone."""
@@ -784,9 +732,6 @@ def create_app(config=None, runtime=None):
         if not values:
             return {"ok": True, "detail": "there was nothing to write", "data": {}}
         try:
-            # Every field is written and the settings are read back once:
-            # the meter answers a command with the next burst of the stream,
-            # so a read after every write would cost a burst per write.
             settings, problems = await runtime.device.write_settings(
                 values, timeout=runtime._command_timeout())
         except (DeviceError, LinkError, ValueError) as exc:

@@ -33,12 +33,9 @@ DEFAULTS = {
         "enforce_state": True,
         # Set the clock of the meter when the link comes up.
         "sync_clock": True,
-        # How often the app tries again when the meter does not answer.
-        "retry_seconds": 30,
-        # How long a command waits for the meter.  The meter answers a
-        # command when the next burst of the measurement stream arrives,
-        # and that can take a while - so the wait is generous.
-        "command_timeout": 30.0,
+        # How long a command waits for the meter.  It answers within a
+        # frame period (0.4 s, measured on 2026-12-02).
+        "command_timeout": 5.0,
     },
     "history": {
         "retention_hours": 24,
